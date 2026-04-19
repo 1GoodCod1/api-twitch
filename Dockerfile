@@ -3,7 +3,7 @@
 FROM node:22-alpine AS dev
 RUN apk add --no-cache openssl libc6-compat
 WORKDIR /app
-COPY package*.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY prisma ./prisma/
 RUN npm install
 RUN npm run debug:imports || true
@@ -17,7 +17,7 @@ CMD ["npm", "run", "start:dev"]
 FROM node:22-alpine AS builder
 RUN apk add --no-cache openssl libc6-compat
 WORKDIR /app
-COPY package*.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY prisma ./prisma/
 RUN npm ci
 COPY . .
