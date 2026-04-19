@@ -12,12 +12,12 @@ import {
   UseInterceptors,
   ClassSerializerInterceptor,
 } from '@nestjs/common';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import { AdminCrudService } from './admin-crud.service';
-import { AdminReactAdminService } from './admin-react-admin.service';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { AdminGuard } from '../auth/guards/admin.guard';
+import { AdminCrudService } from './admin-crud.service.js';
+import { AdminReactAdminService } from './admin-react-admin.service.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { AdminGuard } from '../auth/guards/admin.guard.js';
 
 /**
  * Admin REST API Controller для React-Admin

@@ -10,14 +10,14 @@ import {
   ParseUUIDPipe,
   Query,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { StreamerGuard } from '../auth/guards/streamer.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { NotesService } from './notes.service';
-import { CreateNoteDto } from './dto/create-note.dto';
-import { UpdateNoteDto } from './dto/update-note.dto';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { StreamerGuard } from '../auth/guards/streamer.guard.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { NotesService } from './notes.service.js';
+import { CreateNoteDto } from './dto/create-note.dto.js';
+import { UpdateNoteDto } from './dto/update-note.dto.js';
 import type { Streamer } from '@prisma/client';
-import { StreamersService } from '../streamers/streamers.service';
+import { StreamersService } from '../streamers/streamers.service.js';
 
 @Controller('notes')
 @UseGuards(JwtAuthGuard, StreamerGuard)

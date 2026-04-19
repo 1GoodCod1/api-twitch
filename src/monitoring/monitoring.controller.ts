@@ -1,6 +1,6 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
-import { GiveawayMetricsService } from './giveaway-metrics.service';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { GiveawayMetricsService } from './giveaway-metrics.service.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 
 /**
  * Контроллер для мониторинга производительности системы

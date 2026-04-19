@@ -18,11 +18,11 @@ import { JwtService } from '@nestjs/jwt';
 
 import type { Request } from 'express';
 
-import { SessionService } from '../services/session.service';
+import { SessionService } from '../services/session.service.js';
 
-import { STREAMER_SESSION_COOKIE } from '../constants';
+import { STREAMER_SESSION_COOKIE } from '../constants.js';
 
-import type { StreamerAccessJwtPayload } from '../types/streamer-access-jwt.types';
+import type { StreamerAccessJwtPayload } from '../types/streamer-access-jwt.types.js';
 
 
 

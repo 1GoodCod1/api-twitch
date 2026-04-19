@@ -1,11 +1,11 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
+import type Bull from 'bull';
 import { ConfigService } from '@nestjs/config';
-import { RedisService } from '../redis/redis.service';
-import { PrismaService } from '../prisma/prisma.service';
-import { CHAT_MESSAGES_QUEUE } from './constants';
-import type { ChatMessageEvent } from './twitch-chat.service';
+import { RedisService } from '../redis/redis.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { CHAT_MESSAGES_QUEUE } from './constants.js';
+import type { ChatMessageEvent } from './twitch-chat.service.js';
 import { ChatClient } from '@twurple/chat';
 import { EventSubWsListener } from '@twurple/eventsub-ws';
 import { ApiClient } from '@twurple/api';
@@ -37,7 +37,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   private giveawayEventsCallback?: (message: string) => void;
 
   constructor(
-    @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Queue,
+    @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
     private redisService: RedisService,
     private prisma: PrismaService,
     private configService: ConfigService,

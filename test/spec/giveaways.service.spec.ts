@@ -1,12 +1,12 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { GiveawaysService } from '../../src/giveaways/giveaways.service';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { RedisService } from '../../src/redis/redis.service';
-import { ParticipantsService } from '../../src/participants/participants.service';
-import { SelectWinnerUseCase } from '../../src/giveaway-winners/select-winner.use-case';
-import { GiveawayTimerManager } from '../../src/giveaways/giveaway-timer.manager';
-import { RulesEngineService } from '../../src/rules-engine/rules-engine.service';
+import { GiveawaysService } from '../../src/giveaways/giveaways.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { RedisService } from '../../src/redis/redis.service.js';
+import { ParticipantsService } from '../../src/participants/participants.service.js';
+import { SelectWinnerUseCase } from '../../src/giveaway-winners/select-winner.use-case.js';
+import { GiveawayTimerManager } from '../../src/giveaways/giveaway-timer.manager.js';
+import { RulesEngineService } from '../../src/rules-engine/rules-engine.service.js';
 import { Giveaway, GiveawayStatus } from '@prisma/client';
 
 describe('GiveawaysService', () => {

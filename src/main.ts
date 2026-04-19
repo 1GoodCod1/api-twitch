@@ -3,13 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import type express from 'express';
-import { AppModule } from './app.module';
-import { bootstrapLogger } from './bootstrap/bootstrap.logger';
-import { registerProcessHandlers } from './bootstrap/register-process-handlers';
-import { resolveAppSecrets } from './bootstrap/resolve-app-secrets';
-import { resolveCorsOrigins } from './bootstrap/resolve-cors-origins';
-import { setupExpressMiddleware } from './bootstrap/setup-express-middleware';
-import { setupTrustProxy } from './bootstrap/setup-trust-proxy';
+import { AppModule } from './app.module.js';
+import { bootstrapLogger } from './bootstrap/bootstrap.logger.js';
+import { registerProcessHandlers } from './bootstrap/register-process-handlers.js';
+import { resolveAppSecrets } from './bootstrap/resolve-app-secrets.js';
+import { resolveCorsOrigins } from './bootstrap/resolve-cors-origins.js';
+import { setupExpressMiddleware } from './bootstrap/setup-express-middleware.js';
+import { setupTrustProxy } from './bootstrap/setup-trust-proxy.js';
 
 async function bootstrap(): Promise<void> {
   const startedAt = Date.now();

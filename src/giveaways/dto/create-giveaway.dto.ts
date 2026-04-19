@@ -36,7 +36,7 @@ export class CreateGiveawayDto {
   @IsString()
   @MaxLength(200, { message: 'Title cannot exceed 200 characters' })
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
-  title: string;
+  title!: string;
 
   @IsOptional()
   @IsString()
@@ -50,7 +50,7 @@ export class CreateGiveawayDto {
   duration?: number; // minutes, 0 = без таймера (завершение вручную)
 
   @IsEnum(GiveawayType)
-  type: GiveawayType;
+  type!: GiveawayType;
 
   @IsOptional()
   @IsObject()

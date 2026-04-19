@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { RedisService } from '../../redis/redis.service';
-import { SessionValidationService, SecurityLevel } from './session-validation.service';
-import { parseJwtExpiresToSeconds } from '../constants';
+import { RedisService } from '../../redis/redis.service.js';
+import { SessionValidationService, SecurityLevel } from './session-validation.service.js';
+import { parseJwtExpiresToSeconds } from '../constants.js';
 import { createHash } from 'crypto';
 
 export interface SessionFingerprint {

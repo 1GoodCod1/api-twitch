@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule, JwtModuleOptions } from '@nestjs/jwt';
-import { WebsocketGateway } from './websocket.gateway';
-import { RedisModule } from '../redis/redis.module';
-import { AuthModule } from '../auth/auth.module';
-import { PrismaModule } from '../prisma/prisma.module';
-import { ParticipantsModule } from '../participants/participants.module';
+import { WebsocketGateway } from './websocket.gateway.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { AuthModule } from '../auth/auth.module.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+import { ParticipantsModule } from '../participants/participants.module.js';
 
 @Module({
   imports: [

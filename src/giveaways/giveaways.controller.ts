@@ -9,15 +9,15 @@ import {
   UseGuards,
   ParseUUIDPipe,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { StreamerGuard } from '../auth/guards/streamer.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { GiveawaysService } from './giveaways.service';
-import { CreateGiveawayDto } from './dto/create-giveaway.dto';
-import { UpdateGiveawayDto } from './dto/update-giveaway.dto';
-import { ExtendGiveawayDto } from './dto/extend-giveaway.dto';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { StreamerGuard } from '../auth/guards/streamer.guard.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { GiveawaysService } from './giveaways.service.js';
+import { CreateGiveawayDto } from './dto/create-giveaway.dto.js';
+import { UpdateGiveawayDto } from './dto/update-giveaway.dto.js';
+import { ExtendGiveawayDto } from './dto/extend-giveaway.dto.js';
 import type { Streamer } from '@prisma/client';
-import { StreamersService } from '../streamers/streamers.service';
+import { StreamersService } from '../streamers/streamers.service.js';
 
 @Controller('giveaways')
 @UseGuards(JwtAuthGuard, StreamerGuard)

@@ -6,7 +6,6 @@ WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 COPY prisma ./prisma/
 RUN npm install
-RUN npm run debug:imports || true
 COPY . .
 ENV DATABASE_URL=postgresql://postgres:postgres@localhost:5432/twitch_giveaway
 RUN npx prisma generate
@@ -31,11 +30,11 @@ RUN npm prune --omit=dev
 FROM node:22-alpine AS production
 RUN apk add --no-cache openssl libc6-compat
 WORKDIR /app
-COPY --from=builder /app/package*.json ./
+COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 RUN addgroup -g 1001 -S nodejs && adduser -S nestjs -u 1001 -G nodejs
 RUN chown -R nestjs:nodejs /app
 USER nestjs
 EXPOSE 3000
-CMD ["node", "dist/main.js"]
+CMD ["node", "dist/src/main.js"]

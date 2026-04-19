@@ -7,7 +7,7 @@ export class TwitchUsernameParamDto {
   @MaxLength(25, { message: 'Username cannot exceed 25 characters' })
   @Matches(/^[a-zA-Z0-9_]+$/, { message: 'Username can only contain letters, numbers, and underscores' })
   @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
-  username: string;
+  username!: string;
 }
 
 export class TwitchSearchQueryDto {
@@ -15,5 +15,5 @@ export class TwitchSearchQueryDto {
   @MinLength(3, { message: 'Search query must be at least 3 characters' })
   @MaxLength(50, { message: 'Search query cannot exceed 50 characters' })
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
-  q: string;
+  q!: string;
 }

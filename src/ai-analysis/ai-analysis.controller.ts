@@ -1,10 +1,10 @@
 import { Controller, Get, Post, Param, UseGuards, Query, ParseUUIDPipe } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { StreamerGuard } from '../auth/guards/streamer.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { StreamerGuard } from '../auth/guards/streamer.guard.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import type { Streamer } from '@prisma/client';
-import { AiAnalysisService } from './ai-analysis.service';
-import { WinnersService } from '../winners/winners.service';
+import { AiAnalysisService } from './ai-analysis.service.js';
+import { WinnersService } from '../winners/winners.service.js';
 
 @Controller('ai-analysis')
 @UseGuards(JwtAuthGuard, StreamerGuard)

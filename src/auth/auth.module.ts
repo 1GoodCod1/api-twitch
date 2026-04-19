@@ -2,22 +2,22 @@ import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/c
 import { JwtModule, JwtModuleOptions } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { AuthService } from './auth.service';
-import { AuthController } from './auth.controller';
-import { TwitchStreamerAuthService } from './twitch-streamer-auth.service';
-import { StreamerJwtAuthService } from './streamer-jwt-auth.service';
-import { StreamerProfileAuthService } from './streamer-profile-auth.service';
-import { AuthSessionFlowService } from './auth-session-flow.service';
-import { TwitchStrategy } from './strategies/twitch.strategy';
-import { JwtStrategy } from './strategies/jwt.strategy';
-import { OAuthExceptionFilter } from './filters/oauth-exception.filter';
-import { SessionService } from './services/session.service';
-import { SessionValidationService } from './services/session-validation.service';
-import { SessionGuard } from './guards/session.guard';
-import { CaptureInviteMiddleware } from './middleware/capture-invite.middleware';
-import { StreamersModule } from '../streamers/streamers.module';
-import { TwitchModule } from '../twitch/twitch.module';
-import { RedisModule } from '../redis/redis.module';
+import { AuthService } from './auth.service.js';
+import { AuthController } from './auth.controller.js';
+import { TwitchStreamerAuthService } from './twitch-streamer-auth.service.js';
+import { StreamerJwtAuthService } from './streamer-jwt-auth.service.js';
+import { StreamerProfileAuthService } from './streamer-profile-auth.service.js';
+import { AuthSessionFlowService } from './auth-session-flow.service.js';
+import { TwitchStrategy } from './strategies/twitch.strategy.js';
+import { JwtStrategy } from './strategies/jwt.strategy.js';
+import { OAuthExceptionFilter } from './filters/oauth-exception.filter.js';
+import { SessionService } from './services/session.service.js';
+import { SessionValidationService } from './services/session-validation.service.js';
+import { SessionGuard } from './guards/session.guard.js';
+import { CaptureInviteMiddleware } from './middleware/capture-invite.middleware.js';
+import { StreamersModule } from '../streamers/streamers.module.js';
+import { TwitchModule } from '../twitch/twitch.module.js';
+import { RedisModule } from '../redis/redis.module.js';
 
 @Module({
   imports: [

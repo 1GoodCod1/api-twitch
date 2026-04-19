@@ -1,9 +1,9 @@
 import { Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { RedisService } from '../redis/redis.service';
-import { TwitchService, type HelixUserSummary } from '../twitch/twitch.service';
-import { CryptoService } from '../common/crypto/crypto.service';
-import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { TwitchService, type HelixUserSummary } from '../twitch/twitch.service.js';
+import { CryptoService } from '../common/crypto/crypto.service.js';
+import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types.js';
 
 const STATS_CACHE_TTL_SEC = 120; // 2 min — ответ «мигом» при повторном открытии модалки
 

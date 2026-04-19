@@ -3,10 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { Streamer } from '@prisma/client';
-import { SessionService } from './services/session.service';
-import { StreamerJwtAuthService } from './streamer-jwt-auth.service';
-import { STREAMER_SESSION_COOKIE, parseJwtExpiresToSeconds } from './constants';
-import { getClientIp } from './utils/auth-http.util';
+import { SessionService } from './services/session.service.js';
+import { StreamerJwtAuthService } from './streamer-jwt-auth.service.js';
+import { STREAMER_SESSION_COOKIE, parseJwtExpiresToSeconds } from './constants.js';
+import { getClientIp } from './utils/auth-http.util.js';
 
 @Injectable()
 export class AuthSessionFlowService {

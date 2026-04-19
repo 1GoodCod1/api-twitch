@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { RedisService } from '../redis/redis.service';
-import { TwitchService } from '../twitch/twitch.service';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { TwitchService } from '../twitch/twitch.service.js';
 import { Winner, WinnerStatus, type User } from '@prisma/client';
 import { randomUUID } from 'crypto';
 

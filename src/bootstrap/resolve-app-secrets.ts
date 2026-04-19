@@ -2,8 +2,8 @@ import { ConfigService } from '@nestjs/config';
 import {
   DEV_SESSION_SECRET_FALLBACK,
   MIN_SECRET_LENGTH,
-} from './bootstrap.constants';
-import { bootstrapLogger } from './bootstrap.logger';
+} from './bootstrap.constants.js';
+import { bootstrapLogger } from './bootstrap.logger.js';
 
 export function resolveAppSecrets(
   config: ConfigService,

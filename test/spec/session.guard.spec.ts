@@ -2,9 +2,9 @@ import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { SessionGuard } from '../../src/auth/guards/session.guard';
-import { SessionService } from '../../src/auth/services/session.service';
-import { STREAMER_SESSION_COOKIE } from '../../src/auth/constants';
+import { SessionGuard } from '../../src/auth/guards/session.guard.js';
+import { SessionService } from '../../src/auth/services/session.service.js';
+import { STREAMER_SESSION_COOKIE } from '../../src/auth/constants.js';
 
 describe('SessionGuard', () => {
   let guard: SessionGuard;

@@ -1,10 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { AdminCrudService } from './admin-crud.service';
+import { AdminCrudService } from './admin-crud.service.js';
 import {
   parseManyReferenceTarget,
   parseReactAdminCollectionQuery,
-} from './admin-react-admin-query';
-import type { ReactAdminPagedPayload } from './admin.types';
+} from './admin-react-admin-query.js';
+import type { ReactAdminPagedPayload } from './admin.types.js';
 
 /**
  * Слой между HTTP query react-admin (ra-data-simple-rest) и {@link AdminCrudService}.

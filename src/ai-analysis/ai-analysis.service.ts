@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { RedisService } from '../redis/redis.service';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
 import { AIAnalysis, AIRecommendation, Prisma, type ChatMessage } from '@prisma/client';
 
 export interface SuspiciousFactor {

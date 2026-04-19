@@ -2,7 +2,7 @@
  * Контракт IRC → Bull → handleChatMessage: формат ChatMessageEvent.
  * Полный пайплайн (Bull → addParticipant → Redis → WebSocket) — в test/pipeline.e2e-spec.ts.
  */
-import type { ChatMessageEvent } from '../../src/twitch-chat/twitch-chat.service';
+import type { ChatMessageEvent } from '../../src/twitch-chat/twitch-chat.service.js';
 
 describe('TwitchChatService (IRC/Bull contract)', () => {
   it('ChatMessageEvent имеет поля, которые IRC кладёт в очередь и процессор ожидает в job.data', () => {

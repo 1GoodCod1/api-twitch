@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { Process, Processor } from '@nestjs/bull';
 import { InjectQueue } from '@nestjs/bull';
-import { Queue, Job } from 'bull';
+import type Bull from 'bull';
 import { GiveawayRule } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
-import { RulesEngineService } from '../rules-engine/rules-engine.service';
-import { ParticipantRegistrationService } from './participant-registration.service';
-import { PARTICIPANT_VALIDATION_QUEUE } from './constants';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
+import { ParticipantRegistrationService } from './participant-registration.service.js';
+import { PARTICIPANT_VALIDATION_QUEUE } from './constants.js';
 
 /**
  * Slow Path сервис для валидации участников с проверкой правил
@@ -32,7 +32,7 @@ export class ParticipantValidationService {
     private prisma: PrismaService,
     private rulesEngine: RulesEngineService,
     private participantRegistration: ParticipantRegistrationService,
-    @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Queue,
+    @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Bull.Queue,
   ) {}
 
   /**
@@ -108,7 +108,7 @@ export class ParticipantValidationService {
    * но параллелим достаточно, чтобы не копить очередь в часы пик.
    */
   @Process({ concurrency: 15 })
-  async processParticipantValidation(job: Job<ParticipantValidationJob>) {
+  async processParticipantValidation(job: Bull.Job<ParticipantValidationJob>) {
     const { giveawayId, userId, twitchUserId, twitchUsername, channelId, accessToken, rules } =
       job.data;
 

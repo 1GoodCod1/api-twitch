@@ -1,8 +1,8 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
-import { StreamerJwtAuthService } from '../../src/auth/streamer-jwt-auth.service';
-import { StreamersService } from '../../src/streamers/streamers.service';
+import { StreamerJwtAuthService } from '../../src/auth/streamer-jwt-auth.service.js';
+import { StreamersService } from '../../src/streamers/streamers.service.js';
 import { Streamer, StreamerRole } from '@prisma/client';
 
 describe('StreamerJwtAuthService', () => {

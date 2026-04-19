@@ -12,7 +12,7 @@ import {
 import type { Request } from 'express';
 import { Observable, throwError } from 'rxjs';
 import { catchError, tap } from 'rxjs/operators';
-import { RedisService } from '../../redis/redis.service';
+import { RedisService } from '../../redis/redis.service.js';
 
 /**
  * Счётчик brute-force увеличивается только при неудачных запросах

@@ -5,10 +5,10 @@ import {
   InjectThrottlerOptions,
   InjectThrottlerStorage,
   ThrottlerGuard,
-  ThrottlerModuleOptions,
   ThrottlerStorage,
 } from '@nestjs/throttler';
-import { STREAMER_SESSION_COOKIE } from '../constants';
+import type { ThrottlerModuleOptions } from '@nestjs/throttler';
+import { STREAMER_SESSION_COOKIE } from '../constants.js';
 
 type RequestLike = {
   headers?: { authorization?: string };

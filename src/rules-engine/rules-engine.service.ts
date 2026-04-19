@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { RedisService } from '../redis/redis.service';
-import { TwitchService } from '../twitch/twitch.service';
-import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service.js';
+import { TwitchService } from '../twitch/twitch.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { GiveawayRule } from '@prisma/client';
 
 export interface RuleEvaluationResult {

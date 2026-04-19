@@ -1,9 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { SelectWinnerUseCase } from '../../src/giveaway-winners/select-winner.use-case';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { RedisService } from '../../src/redis/redis.service';
-import { WinnersService } from '../../src/winners/winners.service';
+import { SelectWinnerUseCase } from '../../src/giveaway-winners/select-winner.use-case.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { RedisService } from '../../src/redis/redis.service.js';
+import { WinnersService } from '../../src/winners/winners.service.js';
 import { Giveaway, Participant, Winner } from '@prisma/client';
 
 describe('SelectWinnerUseCase', () => {

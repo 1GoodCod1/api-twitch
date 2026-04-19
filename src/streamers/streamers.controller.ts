@@ -1,9 +1,9 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { StreamerGuard } from '../auth/guards/streamer.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { StreamerGuard } from '../auth/guards/streamer.guard.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import type { Streamer } from '@prisma/client';
-import { StreamersService } from './streamers.service';
+import { StreamersService } from './streamers.service.js';
 
 @Controller('streamers')
 @UseGuards(JwtAuthGuard, StreamerGuard)

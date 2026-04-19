@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
-import { NotesService } from './notes.service';
-import { NotesController } from './notes.controller';
-import { PrismaModule } from '../prisma/prisma.module';
-import { StreamersModule } from '../streamers/streamers.module';
+import { NotesService } from './notes.service.js';
+import { NotesController } from './notes.controller.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+import { StreamersModule } from '../streamers/streamers.module.js';
 
 @Module({
   imports: [PrismaModule, StreamersModule],

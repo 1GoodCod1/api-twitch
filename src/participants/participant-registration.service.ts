@@ -1,8 +1,8 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaService } from '../prisma/prisma.service';
-import { RedisService } from '../redis/redis.service';
-import { getBitmapOffset } from '../redis/redis-bitmap.util';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { getBitmapOffset } from '../redis/redis-bitmap.util.js';
 import { Participant } from '@prisma/client';
 
 /**

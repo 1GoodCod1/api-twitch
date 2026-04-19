@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { SessionValidationService, SecurityLevel } from '../../src/auth/services/session-validation.service';
-import type { SessionFingerprint } from '../../src/auth/services/session.service';
+import { SessionValidationService, SecurityLevel } from '../../src/auth/services/session-validation.service.js';
+import type { SessionFingerprint } from '../../src/auth/services/session.service.js';
 
 describe('SessionValidationService', () => {
   let service: SessionValidationService;

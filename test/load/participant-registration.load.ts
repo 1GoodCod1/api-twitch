@@ -24,14 +24,14 @@
 import { NestFactory } from '@nestjs/core';
 import { getQueueToken } from '@nestjs/bull';
 import { Queue } from 'bull';
-import { AppModule } from '../../src/app.module';
-import { ParticipantsService } from '../../src/participants/participants.service';
-import { GiveawaysService } from '../../src/giveaways/giveaways.service';
-import { StreamersService } from '../../src/streamers/streamers.service';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { CHAT_MESSAGES_QUEUE } from '../../src/twitch-chat/constants';
+import { AppModule } from '../../src/app.module.js';
+import { ParticipantsService } from '../../src/participants/participants.service.js';
+import { GiveawaysService } from '../../src/giveaways/giveaways.service.js';
+import { StreamersService } from '../../src/streamers/streamers.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { CHAT_MESSAGES_QUEUE } from '../../src/twitch-chat/constants.js';
 import { GiveawayType } from '@prisma/client';
-import type { GiveawayRulesDto } from '../../src/giveaways/dto/create-giveaway.dto';
+import type { GiveawayRulesDto } from '../../src/giveaways/dto/create-giveaway.dto.js';
 
 const TARGET_500 = 500;
 const TARGET_1500 = 1500;

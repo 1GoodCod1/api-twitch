@@ -6,10 +6,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigModule } from '@nestjs/config';
 import { BullModule } from '@nestjs/bull';
-import { ParticipantRegistrationService } from '../../src/participants/participant-registration.service';
-import { RedisService } from '../../src/redis/redis.service';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { getBitmapOffset } from '../../src/redis/redis-bitmap.util';
+import { ParticipantRegistrationService } from '../../src/participants/participant-registration.service.js';
+import { RedisService } from '../../src/redis/redis.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { getBitmapOffset } from '../../src/redis/redis-bitmap.util.js';
 
 describe('High Load Simulation (100k participants)', () => {
   let registrationService: ParticipantRegistrationService;

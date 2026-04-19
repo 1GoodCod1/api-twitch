@@ -1,12 +1,12 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Streamer } from '@prisma/client';
-import { StreamersService } from '../streamers/streamers.service';
-import { TwitchService } from '../twitch/twitch.service';
-import { CryptoService } from '../common/crypto/crypto.service';
-import { StreamerInvitesService } from '../streamer-invites/streamer-invites.service';
-import { PrismaService } from '../prisma/prisma.service';
-import type { TwitchOAuthTokens, TwitchProfile } from './types/twitch-oauth.types';
+import { StreamersService } from '../streamers/streamers.service.js';
+import { TwitchService } from '../twitch/twitch.service.js';
+import { CryptoService } from '../common/crypto/crypto.service.js';
+import { StreamerInvitesService } from '../streamer-invites/streamer-invites.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import type { TwitchOAuthTokens, TwitchProfile } from './types/twitch-oauth.types.js';
 
 @Injectable()
 export class TwitchStreamerAuthService {

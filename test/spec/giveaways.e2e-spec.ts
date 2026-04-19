@@ -2,12 +2,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { type Response } from 'supertest';
-import { AppModule } from '../../src/app.module';
-import { AuthService } from '../../src/auth/auth.service';
-import { StreamersService } from '../../src/streamers/streamers.service';
-import { PrismaService } from '../../src/prisma/prisma.service';
+import { AppModule } from '../../src/app.module.js';
+import { AuthService } from '../../src/auth/auth.service.js';
+import { StreamersService } from '../../src/streamers/streamers.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { GiveawayType } from '@prisma/client';
-import { supertestApp, jsonBody } from './supertest-app';
+import { supertestApp, jsonBody } from './supertest-app.js';
 
 /**
  * E2E: розыгрыши — создание с разными параметрами, запуск.

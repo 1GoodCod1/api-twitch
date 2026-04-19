@@ -9,18 +9,18 @@ import {
   OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { RedisService } from '../redis/redis.service';
+import { RedisService } from '../redis/redis.service.js';
 import { JwtService } from '@nestjs/jwt';
-import { AuthService } from '../auth/auth.service';
-import { STREAMER_SESSION_COOKIE } from '../auth/constants';
-import { PrismaService } from '../prisma/prisma.service';
-import { ParticipantsService } from '../participants/participants.service';
+import { AuthService } from '../auth/auth.service.js';
+import { STREAMER_SESSION_COOKIE } from '../auth/constants.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { ParticipantsService } from '../participants/participants.service.js';
 import { Logger, OnModuleInit } from '@nestjs/common';
 import type { Giveaway, Winner } from '@prisma/client';
 import type {
   ParticipantJoinedPayload,
   StreamerChatMessagePayload,
-} from './websocket-events.types';
+} from './websocket-events.types.js';
 
 // Константы для батчинга WebSocket уведомлений
 const PARTICIPANT_BATCH_INTERVAL_MS = 500; // 500ms батчинг
@@ -35,7 +35,7 @@ const PARTICIPANT_BATCH_MAX = 50; // Максимум 50 участников в
 })
 export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, OnModuleInit {
   @WebSocketServer()
-  server: Server;
+  server!: Server;
 
   private logger = new Logger(WebsocketGateway.name);
   

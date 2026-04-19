@@ -2,8 +2,8 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { randomUUID } from 'node:crypto';
 import type { Streamer } from '@prisma/client';
-import { StreamersService } from '../streamers/streamers.service';
-import type { StreamerAccessJwtPayload } from './types/streamer-access-jwt.types';
+import { StreamersService } from '../streamers/streamers.service.js';
+import type { StreamerAccessJwtPayload } from './types/streamer-access-jwt.types.js';
 
 @Injectable()
 export class StreamerJwtAuthService {

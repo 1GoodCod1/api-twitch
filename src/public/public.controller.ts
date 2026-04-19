@@ -1,10 +1,10 @@
 import { Controller, Get, Param, Post, Query, Body, ValidationPipe, UsePipes, UseInterceptors, BadRequestException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { PublicService } from './public.service';
-import { WinnersService } from '../winners/winners.service';
-import { WinnerRespondDto } from './dto/winner-respond.dto';
-import { TwitchUsernameParamDto, TwitchSearchQueryDto } from './dto/twitch-search.dto';
-import { BruteForceGuard } from '../common/guards/brute-force.guard';
+import { PublicService } from './public.service.js';
+import { WinnersService } from '../winners/winners.service.js';
+import { WinnerRespondDto } from './dto/winner-respond.dto.js';
+import { TwitchUsernameParamDto, TwitchSearchQueryDto } from './dto/twitch-search.dto.js';
+import { BruteForceGuard } from '../common/guards/brute-force.guard.js';
 
 @Throttle({ default: { limit: 30, ttl: 60000 } })
 @Controller('public')

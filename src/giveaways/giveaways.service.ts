@@ -1,13 +1,13 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Logger } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { RedisService } from '../redis/redis.service';
-import { ParticipantsService } from '../participants/participants.service';
-import { SelectWinnerUseCase } from '../giveaway-winners/select-winner.use-case';
-import { GiveawayTimerManager } from './giveaway-timer.manager';
-import { RulesEngineService } from '../rules-engine/rules-engine.service';
-import { CreateGiveawayDto } from './dto/create-giveaway.dto';
-import { UpdateGiveawayDto } from './dto/update-giveaway.dto';
-import { ExtendGiveawayDto } from './dto/extend-giveaway.dto';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { ParticipantsService } from '../participants/participants.service.js';
+import { SelectWinnerUseCase } from '../giveaway-winners/select-winner.use-case.js';
+import { GiveawayTimerManager } from './giveaway-timer.manager.js';
+import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
+import { CreateGiveawayDto } from './dto/create-giveaway.dto.js';
+import { UpdateGiveawayDto } from './dto/update-giveaway.dto.js';
+import { ExtendGiveawayDto } from './dto/extend-giveaway.dto.js';
 import { Giveaway, GiveawayStatus, Prisma } from '@prisma/client';
 
 @Injectable()

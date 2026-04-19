@@ -9,15 +9,15 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { getQueueToken } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { io as ioClient, type Socket } from 'socket.io-client';
-import { AppModule } from '../../src/app.module';
-import { AuthService } from '../../src/auth/auth.service';
-import { StreamersService } from '../../src/streamers/streamers.service';
-import { GiveawaysService } from '../../src/giveaways/giveaways.service';
-import { ParticipantsService } from '../../src/participants/participants.service';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { CHAT_MESSAGES_QUEUE } from '../../src/twitch-chat/constants';
+import { AppModule } from '../../src/app.module.js';
+import { AuthService } from '../../src/auth/auth.service.js';
+import { StreamersService } from '../../src/streamers/streamers.service.js';
+import { GiveawaysService } from '../../src/giveaways/giveaways.service.js';
+import { ParticipantsService } from '../../src/participants/participants.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { CHAT_MESSAGES_QUEUE } from '../../src/twitch-chat/constants.js';
 import { GiveawayType } from '@prisma/client';
-import { supertestApp } from './supertest-app';
+import { supertestApp } from './supertest-app.js';
 
 describe('Pipeline (e2e): Bull → handleChatMessage → addParticipant → Redis → WebSocket', () => {
   let app: INestApplication;

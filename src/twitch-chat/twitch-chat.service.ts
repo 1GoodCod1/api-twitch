@@ -1,17 +1,17 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Process, Processor } from '@nestjs/bull';
-import { Job } from 'bull';
+import type Bull from 'bull';
 import { GiveawayRule } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
-import { RedisService } from '../redis/redis.service';
-import { ParticipantsService } from '../participants/participants.service';
-import { ParticipantRegistrationService } from '../participants/participant-registration.service';
-import { ParticipantValidationService } from '../participants/participant-validation.service';
-import { RulesEngineService } from '../rules-engine/rules-engine.service';
-import { TwitchService } from '../twitch/twitch.service';
-import { WebsocketGateway } from '../websocket/websocket.gateway';
-import { WinnersService } from '../winners/winners.service';
-import { CryptoService } from '../common/crypto/crypto.service';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { ParticipantsService } from '../participants/participants.service.js';
+import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
+import { ParticipantValidationService } from '../participants/participant-validation.service.js';
+import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
+import { TwitchService } from '../twitch/twitch.service.js';
+import { WebsocketGateway } from '../websocket/websocket.gateway.js';
+import { WinnersService } from '../winners/winners.service.js';
+import { CryptoService } from '../common/crypto/crypto.service.js';
 
 export interface ChatMessageEvent {
   userId: string;
@@ -264,7 +264,7 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
   /** Bull worker: process one chat message job (non-blocking for IRC).
    * concurrency=20 — чат на 50k+ зрителях генерирует сотни сообщений/сек; один воркер не вытянет. */
   @Process({ concurrency: 20 })
-  async processChatMessage(job: Job<ChatMessageEvent>) {
+  async processChatMessage(job: Bull.Job<ChatMessageEvent>) {
     await this.handleChatMessage(job.data);
   }
 

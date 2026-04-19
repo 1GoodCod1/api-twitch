@@ -2,7 +2,7 @@ import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiClient } from '@twurple/api';
 import { AppTokenAuthProvider, AccessToken, type AuthProvider } from '@twurple/auth';
-import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types';
+import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types.js';
 
 const USER_BY_ID_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min — снижаем 429 от Twitch при повторных запросах статов
 

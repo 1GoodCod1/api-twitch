@@ -1,7 +1,7 @@
 import { Controller, Get, Param, UseInterceptors } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { BruteForceGuard } from '../common/guards/brute-force.guard';
-import { StreamerInvitesService } from './streamer-invites.service';
+import { BruteForceGuard } from '../common/guards/brute-force.guard.js';
+import { StreamerInvitesService } from './streamer-invites.service.js';
 
 const TOKEN_REGEX = /^[a-f0-9]{64}$/;
 

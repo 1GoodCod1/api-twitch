@@ -1,8 +1,8 @@
 import { Module } from '@nestjs/common';
-import { RulesEngineService } from './rules-engine.service';
-import { RedisModule } from '../redis/redis.module';
-import { TwitchModule } from '../twitch/twitch.module';
-import { PrismaModule } from '../prisma/prisma.module';
+import { RulesEngineService } from './rules-engine.service.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { TwitchModule } from '../twitch/twitch.module.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
 
 @Module({
   imports: [RedisModule, TwitchModule, PrismaModule],

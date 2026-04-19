@@ -1,6 +1,6 @@
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { SHUTDOWN_TIMEOUT_MS } from './bootstrap.constants';
-import { bootstrapLogger } from './bootstrap.logger';
+import { SHUTDOWN_TIMEOUT_MS } from './bootstrap.constants.js';
+import { bootstrapLogger } from './bootstrap.logger.js';
 
 export function registerProcessHandlers(app: NestExpressApplication): void {
   let shuttingDown = false;

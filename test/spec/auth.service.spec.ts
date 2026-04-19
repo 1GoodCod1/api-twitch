@@ -3,10 +3,10 @@ jest.mock('../../src/twitch/twitch.service', () => ({
 }));
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { AuthService } from '../../src/auth/auth.service';
-import { TwitchStreamerAuthService } from '../../src/auth/twitch-streamer-auth.service';
-import { StreamerJwtAuthService } from '../../src/auth/streamer-jwt-auth.service';
-import { StreamerProfileAuthService } from '../../src/auth/streamer-profile-auth.service';
+import { AuthService } from '../../src/auth/auth.service.js';
+import { TwitchStreamerAuthService } from '../../src/auth/twitch-streamer-auth.service.js';
+import { StreamerJwtAuthService } from '../../src/auth/streamer-jwt-auth.service.js';
+import { StreamerProfileAuthService } from '../../src/auth/streamer-profile-auth.service.js';
 import { Streamer, StreamerRole } from '@prisma/client';
 
 describe('AuthService (facade)', () => {

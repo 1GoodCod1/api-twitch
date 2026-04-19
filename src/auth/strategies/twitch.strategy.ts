@@ -1,9 +1,9 @@
 import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ConfigService } from '@nestjs/config';
-import { AuthService } from '../auth.service';
+import { AuthService } from '../auth.service.js';
 import { createRequire } from 'node:module';
-import { TwitchService } from '../../twitch/twitch.service';
+import { TwitchService } from '../../twitch/twitch.service.js';
 import type { Request } from 'express';
 
 const require = createRequire(import.meta.url);

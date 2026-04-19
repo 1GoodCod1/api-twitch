@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service.js';
 
 /** Минимальный набор методов Prisma delegate для generic CRUD в админке. */
 type PrismaModelDelegate = {

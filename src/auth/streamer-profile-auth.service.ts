@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { Streamer } from '@prisma/client';
-import { StreamersService } from '../streamers/streamers.service';
-import { TwitchService } from '../twitch/twitch.service';
-import { CryptoService } from '../common/crypto/crypto.service';
+import { StreamersService } from '../streamers/streamers.service.js';
+import { TwitchService } from '../twitch/twitch.service.js';
+import { CryptoService } from '../common/crypto/crypto.service.js';
 
 @Injectable()
 export class StreamerProfileAuthService {

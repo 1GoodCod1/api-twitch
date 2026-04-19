@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { SessionFingerprint } from './session.service';
+import { SessionFingerprint } from './session.service.js';
 
 export enum SecurityLevel {
   STRICT = 'strict',       // Точное совпадение IP + UA

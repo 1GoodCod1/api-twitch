@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
-import { PublicController } from './public.controller';
-import { PublicService } from './public.service';
-import { TwitchModule } from '../twitch/twitch.module';
-import { PrismaModule } from '../prisma/prisma.module';
-import { RedisModule } from '../redis/redis.module';
-import { WinnersModule } from '../winners/winners.module';
-import { BruteForceGuard } from '../common/guards/brute-force.guard';
+import { PublicController } from './public.controller.js';
+import { PublicService } from './public.service.js';
+import { TwitchModule } from '../twitch/twitch.module.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { WinnersModule } from '../winners/winners.module.js';
+import { BruteForceGuard } from '../common/guards/brute-force.guard.js';
 
 @Module({
   imports: [TwitchModule, PrismaModule, RedisModule, WinnersModule],

@@ -5,5 +5,5 @@ export class ExtendGiveawayDto {
   @IsInt()
   @Min(1)
   @Max(120)
-  additionalMinutes: number;
+  additionalMinutes!: number;
 }

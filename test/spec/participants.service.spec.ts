@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ParticipantsService } from '../../src/participants/participants.service';
-import { PrismaService } from '../../src/prisma/prisma.service';
-import { RedisService } from '../../src/redis/redis.service';
+import { ParticipantsService } from '../../src/participants/participants.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { RedisService } from '../../src/redis/redis.service.js';
 import { Participant } from '@prisma/client';
 
 describe('ParticipantsService', () => {

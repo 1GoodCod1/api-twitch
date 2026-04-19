@@ -1,9 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
-import { SessionService } from '../../src/auth/services/session.service';
-import { RedisService } from '../../src/redis/redis.service';
-import { SessionValidationService, SecurityLevel } from '../../src/auth/services/session-validation.service';
-import type { SessionFingerprint, ActiveSession } from '../../src/auth/services/session.service';
+import { SessionService } from '../../src/auth/services/session.service.js';
+import { RedisService } from '../../src/redis/redis.service.js';
+import { SessionValidationService, SecurityLevel } from '../../src/auth/services/session-validation.service.js';
+import type { SessionFingerprint, ActiveSession } from '../../src/auth/services/session.service.js';
 
 describe('SessionService', () => {
   let service: SessionService;

@@ -2,14 +2,14 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { type Response } from 'supertest';
-import { AppModule } from '../../src/app.module';
-import { AuthService } from '../../src/auth/auth.service';
-import { StreamersService } from '../../src/streamers/streamers.service';
-import { SessionService } from '../../src/auth/services/session.service';
+import { AppModule } from '../../src/app.module.js';
+import { AuthService } from '../../src/auth/auth.service.js';
+import { StreamersService } from '../../src/streamers/streamers.service.js';
+import { SessionService } from '../../src/auth/services/session.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { Streamer } from '@prisma/client';
-import { STREAMER_SESSION_COOKIE } from '../../src/auth/constants';
-import { supertestApp, jsonBody } from './supertest-app';
+import { STREAMER_SESSION_COOKIE } from '../../src/auth/constants.js';
+import { supertestApp, jsonBody } from './supertest-app.js';
 
 /**
  * E2E: авторизация и сессии.

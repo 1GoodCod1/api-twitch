@@ -1,10 +1,10 @@
 import { Controller, Get, Param, UseGuards, Query, ParseUUIDPipe } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { StreamerGuard } from '../auth/guards/streamer.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { ParticipantsService } from './participants.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { StreamerGuard } from '../auth/guards/streamer.guard.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { ParticipantsService } from './participants.service.js';
 import type { Streamer } from '@prisma/client';
-import { GiveawaysService } from '../giveaways/giveaways.service';
+import { GiveawaysService } from '../giveaways/giveaways.service.js';
 
 @Controller('participants')
 @UseGuards(JwtAuthGuard, StreamerGuard)

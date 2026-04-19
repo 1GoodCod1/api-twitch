@@ -1,11 +1,11 @@
 import { Module, forwardRef } from '@nestjs/common';
-import { WinnersService } from './winners.service';
-import { WinnersController } from './winners.controller';
-import { PrismaModule } from '../prisma/prisma.module';
-import { RedisModule } from '../redis/redis.module';
-import { StreamersModule } from '../streamers/streamers.module';
-import { TwitchModule } from '../twitch/twitch.module';
-import { GiveawayWinnersModule } from '../giveaway-winners/giveaway-winners.module';
+import { WinnersService } from './winners.service.js';
+import { WinnersController } from './winners.controller.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { StreamersModule } from '../streamers/streamers.module.js';
+import { TwitchModule } from '../twitch/twitch.module.js';
+import { GiveawayWinnersModule } from '../giveaway-winners/giveaway-winners.module.js';
 
 @Module({
   imports: [

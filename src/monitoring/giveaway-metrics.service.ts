@@ -1,10 +1,10 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
-import { RedisService } from '../redis/redis.service';
-import { ParticipantRegistrationService } from '../participants/participant-registration.service';
-import { CHAT_MESSAGES_QUEUE } from '../twitch-chat/constants';
-import { PARTICIPANT_VALIDATION_QUEUE } from '../participants/constants';
+import type Bull from 'bull';
+import { RedisService } from '../redis/redis.service.js';
+import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
+import { CHAT_MESSAGES_QUEUE } from '../twitch-chat/constants.js';
+import { PARTICIPANT_VALIDATION_QUEUE } from '../participants/constants.js';
 
 /**
  * Сервис мониторинга производительности системы розыгрышей
@@ -67,8 +67,8 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
   private lastCounterReset = Date.now();
 
   constructor(
-    @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Queue,
-    @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Queue,
+    @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
+    @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Bull.Queue,
     private redisService: RedisService,
     private participantRegistration: ParticipantRegistrationService,
   ) {}

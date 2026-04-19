@@ -1,7 +1,7 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
-import { LuaScriptLoader, getLuaScriptLoader } from './lua-script-loader';
+import { Redis } from 'ioredis';
+import { LuaScriptLoader, getLuaScriptLoader } from './lua-script-loader.js';
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {

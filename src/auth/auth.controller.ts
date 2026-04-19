@@ -12,16 +12,16 @@ import {
   Logger,
   Param,
 } from '@nestjs/common';
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { AuthGuard } from '@nestjs/passport';
-import { AuthService } from './auth.service';
-import { AuthSessionFlowService } from './auth-session-flow.service';
-import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { SessionGuard } from './guards/session.guard';
-import { CurrentUser } from './decorators/current-user.decorator';
-import { OAuthExceptionFilter } from './filters/oauth-exception.filter';
-import { STREAMER_SESSION_COOKIE } from './constants';
-import { getClientIp } from './utils/auth-http.util';
+import { AuthService } from './auth.service.js';
+import { AuthSessionFlowService } from './auth-session-flow.service.js';
+import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
+import { SessionGuard } from './guards/session.guard.js';
+import { CurrentUser } from './decorators/current-user.decorator.js';
+import { OAuthExceptionFilter } from './filters/oauth-exception.filter.js';
+import { STREAMER_SESSION_COOKIE } from './constants.js';
+import { getClientIp } from './utils/auth-http.util.js';
 import type { Streamer } from '@prisma/client';
 
 @Controller('auth')

@@ -1,9 +1,9 @@
 import { Module, forwardRef } from '@nestjs/common';
-import { AiAnalysisService } from './ai-analysis.service';
-import { AiAnalysisController } from './ai-analysis.controller';
-import { PrismaModule } from '../prisma/prisma.module';
-import { RedisModule } from '../redis/redis.module';
-import { WinnersModule } from '../winners/winners.module';
+import { AiAnalysisService } from './ai-analysis.service.js';
+import { AiAnalysisController } from './ai-analysis.controller.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { WinnersModule } from '../winners/winners.module.js';
 
 @Module({
   imports: [PrismaModule, RedisModule, forwardRef(() => WinnersModule)],

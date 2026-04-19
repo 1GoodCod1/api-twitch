@@ -1,7 +1,8 @@
 import { Controller, Post, Body, UseGuards } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { StreamerGuard } from '../auth/guards/streamer.guard';
-import { TwitchChatService, ChatMessageEvent } from './twitch-chat.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { StreamerGuard } from '../auth/guards/streamer.guard.js';
+import { TwitchChatService } from './twitch-chat.service.js';
+import type { ChatMessageEvent } from './twitch-chat.service.js';
 
 @Controller('twitch-chat')
 @UseGuards(JwtAuthGuard, StreamerGuard)

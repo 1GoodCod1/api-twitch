@@ -1,14 +1,14 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { BullModule } from '@nestjs/bull';
-import { ParticipantsService } from './participants.service';
-import { ParticipantsController } from './participants.controller';
-import { ParticipantRegistrationService } from './participant-registration.service';
-import { ParticipantValidationService } from './participant-validation.service';
-import { PrismaModule } from '../prisma/prisma.module';
-import { RedisModule } from '../redis/redis.module';
-import { GiveawaysModule } from '../giveaways/giveaways.module';
-import { RulesEngineModule } from '../rules-engine/rules-engine.module';
-import { PARTICIPANT_VALIDATION_QUEUE } from './constants';
+import { ParticipantsService } from './participants.service.js';
+import { ParticipantsController } from './participants.controller.js';
+import { ParticipantRegistrationService } from './participant-registration.service.js';
+import { ParticipantValidationService } from './participant-validation.service.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { GiveawaysModule } from '../giveaways/giveaways.module.js';
+import { RulesEngineModule } from '../rules-engine/rules-engine.module.js';
+import { PARTICIPANT_VALIDATION_QUEUE } from './constants.js';
 
 @Module({
   imports: [

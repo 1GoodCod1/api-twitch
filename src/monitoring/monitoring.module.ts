@@ -1,11 +1,11 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { BullModule } from '@nestjs/bull';
-import { GiveawayMetricsService } from './giveaway-metrics.service';
-import { MonitoringController } from './monitoring.controller';
-import { RedisModule } from '../redis/redis.module';
-import { ParticipantsModule } from '../participants/participants.module';
-import { CHAT_MESSAGES_QUEUE } from '../twitch-chat/constants';
-import { PARTICIPANT_VALIDATION_QUEUE } from '../participants/constants';
+import { GiveawayMetricsService } from './giveaway-metrics.service.js';
+import { MonitoringController } from './monitoring.controller.js';
+import { RedisModule } from '../redis/redis.module.js';
+import { ParticipantsModule } from '../participants/participants.module.js';
+import { CHAT_MESSAGES_QUEUE } from '../twitch-chat/constants.js';
+import { PARTICIPANT_VALIDATION_QUEUE } from '../participants/constants.js';
 
 @Module({
   imports: [

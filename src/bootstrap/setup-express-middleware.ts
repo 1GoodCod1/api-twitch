@@ -6,7 +6,7 @@ import {
   BODY_SIZE_LIMIT,
   SESSION_COOKIE_MAX_AGE_MS,
   SESSION_COOKIE_NAME,
-} from './bootstrap.constants';
+} from './bootstrap.constants.js';
 
 export function setupExpressMiddleware(
   expressApp: express.Express,
