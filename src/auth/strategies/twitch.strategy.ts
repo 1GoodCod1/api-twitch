@@ -46,7 +46,13 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
       clientID: configService.getOrThrow<string>('TWITCH_CLIENT_ID'),
       clientSecret: configService.getOrThrow<string>('TWITCH_CLIENT_SECRET'),
       callbackURL: configService.getOrThrow<string>('TWITCH_REDIRECT_URI'),
-      scope: ['user:read:email', 'channel:read:subscriptions', 'moderator:read:followers'],
+      scope: [
+        'user:read:email',
+        'channel:read:subscriptions',
+        'moderator:read:followers',
+        'channel:read:redemptions',
+        'channel:manage:redemptions',
+      ],
       state: true,
       passReqToCallback: true,
     });

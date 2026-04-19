@@ -45,6 +45,8 @@ export default () => {
       clientSecret: process.env.TWITCH_CLIENT_SECRET,
       redirectUri: process.env.TWITCH_REDIRECT_URI,
       apiBaseUrl: process.env.TWITCH_API_BASE_URL ?? 'https://api.twitch.tv/helix',
+      eventsubCallbackUrl: process.env.TWITCH_EVENTSUB_CALLBACK_URL,
+      eventsubSecret: process.env.TWITCH_EVENTSUB_SECRET,
     },
     redis: {
       host: process.env.REDIS_HOST ?? 'localhost',
@@ -71,6 +73,8 @@ export default () => {
     TWITCH_CLIENT_ID: process.env.TWITCH_CLIENT_ID,
     TWITCH_CLIENT_SECRET: process.env.TWITCH_CLIENT_SECRET,
     TWITCH_REDIRECT_URI: process.env.TWITCH_REDIRECT_URI,
+    TWITCH_EVENTSUB_CALLBACK_URL: process.env.TWITCH_EVENTSUB_CALLBACK_URL,
+    TWITCH_EVENTSUB_SECRET: process.env.TWITCH_EVENTSUB_SECRET,
     TWITCH_API_BASE_URL: process.env.TWITCH_API_BASE_URL ?? 'https://api.twitch.tv/helix',
     REDIS_HOST: process.env.REDIS_HOST ?? 'localhost',
     REDIS_PORT: redisPort,

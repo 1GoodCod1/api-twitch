@@ -97,8 +97,11 @@ export class ParticipantsService {
     const val = await this.redisService.get(key);
     if (val != null) return parseInt(val, 10);
     const count = await this.getParticipantCount(giveawayId, true);
-    await this.redisService.set(key, String(count), 24 * 60 * 60);
-    return count;
+    // SET NX EX: only set if key doesn't exist yet (avoids concurrent double-init)
+    await this.redisService.getClient().set(key, String(count), 'EX', 24 * 60 * 60, 'NX');
+    // Re-read authoritative value (another concurrent caller may have won the race)
+    const final = await this.redisService.get(key);
+    return final != null ? parseInt(final, 10) : count;
   }
 
   async updateEligibility(
@@ -107,23 +110,24 @@ export class ParticipantsService {
     isEligible: boolean,
     rejectionReason?: string,
   ): Promise<Participant> {
-    const prev = await this.prisma.participant.findUnique({
-      where: { giveawayId_userId: { giveawayId, userId } },
-      select: { isEligible: true },
-    });
-    const updated = await this.prisma.participant.update({
+    // Optimistic update: only touch rows where isEligible actually differs.
+    // This avoids a TOCTOU race between a separate findUnique + update pair.
+    const changed = await this.prisma.participant.updateMany({
       where: {
-        giveawayId_userId: {
-          giveawayId,
-          userId,
-        },
+        giveawayId,
+        userId,
+        isEligible: !isEligible, // only update if value is different
       },
-      data: {
-        isEligible,
-        rejectionReason,
-      },
+      data: { isEligible, rejectionReason },
     });
-    if (prev && prev.isEligible !== isEligible) {
+
+    // Always return the current state of the row
+    const updated = await this.prisma.participant.findUniqueOrThrow({
+      where: { giveawayId_userId: { giveawayId, userId } },
+    });
+
+    // Adjust Redis counter only when the row actually changed
+    if (changed.count > 0) {
       const key = this.eligibleCountKey(giveawayId);
       if (isEligible) {
         await this.redisService.incr(key);
@@ -135,6 +139,7 @@ export class ParticipantsService {
         }
       }
     }
+
     return updated;
   }
 
@@ -174,6 +179,7 @@ export class ParticipantsService {
     }
     await redis.del(`giveaway:participants:${giveawayId}`);
     await redis.del(`giveaway:count:eligible:${giveawayId}`);
+    await redis.del(`giveaway:bitmap:${giveawayId}`);
     return deleted.count;
   }
 }

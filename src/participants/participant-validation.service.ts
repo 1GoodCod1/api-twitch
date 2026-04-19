@@ -4,6 +4,7 @@ import { InjectQueue } from '@nestjs/bull';
 import type Bull from 'bull';
 import { GiveawayRule } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
 import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
 import { ParticipantRegistrationService } from './participant-registration.service.js';
 import { PARTICIPANT_VALIDATION_QUEUE } from './constants.js';
@@ -30,6 +31,7 @@ export interface ParticipantValidationJob {
 export class ParticipantValidationService {
   constructor(
     private prisma: PrismaService,
+    private redisService: RedisService,
     private rulesEngine: RulesEngineService,
     private participantRegistration: ParticipantRegistrationService,
     @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Bull.Queue,
@@ -139,10 +141,8 @@ export class ParticipantValidationService {
       // Если eligible, увеличиваем счетчик в Redis
       if (evaluation.eligible) {
         const countKey = `giveaway:count:eligible:${giveawayId}`;
-        await this.prisma.$queryRaw`
-          SELECT 1
-        `; // Placeholder для Redis операции через другой сервис
-        // TODO: Вызвать RedisService.incr через dependency injection
+        await this.redisService.incr(countKey);
+        await this.redisService.expire(countKey, 24 * 60 * 60);
       }
 
       console.log(

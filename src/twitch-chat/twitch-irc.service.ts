@@ -5,8 +5,9 @@ import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../redis/redis.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CHAT_MESSAGES_QUEUE } from './constants.js';
+import { ChatClient, parseChatMessage, type ParsedMessagePart } from '@twurple/chat';
+import type { ChatMessagePart } from '../websocket/websocket-events.types.js';
 import type { ChatMessageEvent } from './twitch-chat.service.js';
-import { ChatClient } from '@twurple/chat';
 import { EventSubWsListener } from '@twurple/eventsub-ws';
 import { ApiClient } from '@twurple/api';
 import type { AppTokenAuthProvider } from '@twurple/auth';
@@ -22,16 +23,92 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   
   /** channelLogin (lowercase) -> channelId (Twitch user id) для вызова handleChatMessage */
   private loginToChannelId = new Map<string, string>();
-  /** channelId -> внутренний streamerId (DB id) — для маршрутизации chat:raw */
-  private channelIdToStreamerId = new Map<string, string>();
   /** giveawayId -> channelLogin для part при окончании розыгрыша */
   private giveawayIdToLogin = new Map<string, string>();
   private joinedChannels = new Set<string>();
   /** channelId -> true: уже подписаны на stream.offline/online через EventSub */
   private streamEventSubChannels = new Set<string>();
 
+  /** Префиксы cheermotes для bits (частые + cheer). */
+  private static readonly CHEER_PREFIXES = [
+    'cheer',
+    'hype',
+    'showlove',
+    'party',
+    'pride',
+    'kappa',
+    'kreygasm',
+    'heyguys',
+    'biblethump',
+    'kappapride',
+    'pogchamp',
+    'mvp',
+    'twitch',
+    'bleedpurple',
+    'prime',
+    'stonks',
+    'pog',
+    'love',
+    'goal',
+    'lul',
+    'swiftrage',
+    'pixelbash',
+    'bday',
+    'shamrock',
+    'carrot',
+    'hypetrain',
+    'corgo',
+    'doritos',
+    'bitboss',
+    'muxa',
+    'streamer',
+    'fbirb',
+    'fbbirthday',
+    'bomb',
+    'jam',
+    'bop',
+    'fire',
+    'yay',
+    'uni',
+    'panic',
+    'kapp',
+    'merrychristmas',
+    'holidaylog',
+    'happynewyear',
+    'newyear',
+    'groundhog',
+    'vohiyo',
+    'worry',
+  ];
+
   // Ограничения для предотвращения утечек памяти
   private readonly MAX_CHANNELS = 100;
+
+  /** Не шлём messageParts, если это один текстовый фрагмент без эмодзи/bits — клиент рендерит `message`. */
+  private static buildMessageParts(
+    fullText: string,
+    rawParts: ParsedMessagePart[],
+  ): ChatMessagePart[] | undefined {
+    if (!rawParts.length) {
+      return undefined;
+    }
+    if (
+      rawParts.length === 1 &&
+      rawParts[0].type === 'text' &&
+      rawParts[0].text === fullText
+    ) {
+      return undefined;
+    }
+    return rawParts.map((p): ChatMessagePart => {
+      if (p.type === 'text') {
+        return { type: 'text', text: p.text };
+      }
+      if (p.type === 'emote') {
+        return { type: 'emote', id: p.id, name: p.name };
+      }
+      return { type: 'cheer', name: p.name, amount: p.amount };
+    });
+  }
 
   /** Сохраняем ссылку на колбэк Redis подписки для корректной отписки */
   private giveawayEventsCallback?: (message: string) => void;
@@ -83,27 +160,31 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         const trimmedText = text.trim();
         const timestamp = new Date();
 
-        // Мгновенная публикация для WebSocket-отображения (до Bull queue)
-        const streamerId = this.channelIdToStreamerId.get(channelId);
-        if (streamerId) {
-          void this.redisService.publish(
-            'chat:raw',
-            JSON.stringify({
-              streamerId,
-              userId: msg.userInfo.userId,
-              username: msg.userInfo.displayName || msg.userInfo.userName,
-              message: trimmedText,
-              timestamp: timestamp.toISOString(),
-            }),
-          );
-        }
+        // Сообщения в панель стримера идут только из Bull → emitChatMessageToStreamerOnly,
+        // иначе дубли: здесь + worker одновременно слали chat-message в room streamer:*.
+
+        const userInfo = msg.userInfo;
+        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({ name, version }));
+
+        const rawParts = parseChatMessage(
+          trimmedText,
+          msg.emoteOffsets,
+          msg.isCheer ? TwitchIrcService.CHEER_PREFIXES : undefined,
+        );
+        const messageParts: ChatMessagePart[] | undefined = TwitchIrcService.buildMessageParts(
+          trimmedText,
+          rawParts,
+        );
 
         const event: ChatMessageEvent = {
-          userId: msg.userInfo.userId,
-          username: msg.userInfo.displayName || msg.userInfo.userName,
+          userId: userInfo.userId,
+          username: userInfo.displayName || userInfo.userName,
           message: trimmedText,
           channelId,
           timestamp,
+          userColor: userInfo.color,
+          badges: badges.length > 0 ? badges : undefined,
+          messageParts,
         };
 
         this.chatQueue.add(event).catch((err: unknown) =>
@@ -127,8 +208,17 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       // Подключаемся к чату
       await this.chatClient.connect();
 
-      // Инициализируем EventSub для real-time событий (follows, subs, etc.)
-      await this.initEventSub(clientId, clientSecret);
+      // EventSub по WebSocket требует user access token; app (client credentials) + WS → 400
+      // "invalid transport and auth combination". Webhooks могут использовать app token.
+      // @see https://dev.twitch.tv/docs/eventsub/handling-websocket-events/ (Migrating: Authentication)
+      if (!this.isAppTokenAuth) {
+        await this.initEventSub(clientId, clientSecret);
+      } else {
+        this.logger.warn(
+          'EventSub WebSocket пропущен: используется только client credentials. ' +
+            'Подписки stream.online/offline и др. для WS требуют user access token — иначе Twitch API отвечает 400.',
+        );
+      }
 
       // Подписываемся на события розыгрышей (сохраняем ссылку для отписки)
       this.giveawayEventsCallback = (raw: string) => {
@@ -140,7 +230,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
             const login = String(channelLogin).toLowerCase();
             this.loginToChannelId.set(login, channelId);
             this.giveawayIdToLogin.set(giveawayId, login);
-            if (data.streamerId) this.channelIdToStreamerId.set(channelId, data.streamerId);
             this.joinChannel(login);
           } else if (event === 'giveaway-ended' && giveawayId) {
             // Не выходим из канала: чат остаётся виден после выбора победителя
@@ -203,7 +292,8 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Подписка на stream.offline / stream.online через EventSub (работает с app token).
+   * Подписка на stream.offline / stream.online через EventSub WebSocket.
+   * Требует user access token; при только app token listener не создаётся (см. onModuleInit).
    * Вызывается при каждом joinChannel; идемпотентна — повторная подписка пропускается.
    */
   private subscribeToStreamEvents(channelId: string, channelLogin: string): void {
@@ -238,7 +328,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         if (!login) continue;
 
         this.loginToChannelId.set(login, g.streamer.twitchChannelId);
-        this.channelIdToStreamerId.set(g.streamer.twitchChannelId, g.streamer.id);
         this.giveawayIdToLogin.set(g.id, login);
         await this.joinChannel(login);
       }
@@ -249,7 +338,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
   private cleanup(): void {
     this.loginToChannelId.clear();
-    this.channelIdToStreamerId.clear();
     this.giveawayIdToLogin.clear();
     this.joinedChannels.clear();
     this.streamEventSubChannels.clear();
@@ -285,8 +373,8 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Подписка на Twitch события для активных розыгрышей.
-   * stream.offline/online — работает с app token, подписываемся всегда.
-   * follows/subs/bits — требуют user token, пропускаем при app token.
+   * stream.offline/online — только если EventSub WS поднят с user token (не client credentials).
+   * follows/subs/bits — тоже user token; при app-only initEventSub не вызывается.
    */
   private async subscribeToGiveawayEvents(): Promise<void> {
     try {
@@ -299,13 +387,11 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         const channelId = giveaway.streamer.twitchChannelId;
         const channelLogin = (giveaway.streamer.twitchUsername || '').toLowerCase();
 
-        // stream.offline / stream.online работают с app token
         if (channelLogin) {
           this.subscribeToStreamEvents(channelId, channelLogin);
         }
 
         if (this.isAppTokenAuth) {
-          // follows, subs, bits требуют user access token — пропускаем
           if (!this.eventSubSkippedLogged) {
             this.logger.warn('EventSub follow/sub/bits subscriptions skipped: user access token required.');
             this.eventSubSkippedLogged = true;

@@ -142,6 +142,7 @@ model Participant {
   userId          String
   twitchUserId    String
   twitchUsername  String
+  entryWeight     Int       @default(1)
   entryMessage    String?
   entryTimestamp  DateTime  @default(now())
   isEligible      Boolean   @default(false)

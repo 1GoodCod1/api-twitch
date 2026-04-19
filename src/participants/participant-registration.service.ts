@@ -16,6 +16,7 @@ interface ParticipantBatchRow {
   twitchUserId: string;
   twitchUsername: string;
   entryMessage?: string;
+  entryWeight?: number;
   isEligible: boolean;
   rejectionReason?: string;
   entryTimestamp: Date;
@@ -241,6 +242,7 @@ export class ParticipantRegistrationService implements OnModuleInit, OnModuleDes
           twitchUserId: row.twitchUserId,
           twitchUsername: row.twitchUsername,
           entryMessage: row.entryMessage,
+          entryWeight: row.entryWeight ?? 1,
           isEligible: row.isEligible,
           rejectionReason: row.rejectionReason,
           entryTimestamp: row.entryTimestamp,

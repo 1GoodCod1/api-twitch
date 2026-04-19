@@ -7,6 +7,7 @@ import { ParticipantsService } from '../../src/participants/participants.service
 import { SelectWinnerUseCase } from '../../src/giveaway-winners/select-winner.use-case.js';
 import { GiveawayTimerManager } from '../../src/giveaways/giveaway-timer.manager.js';
 import { RulesEngineService } from '../../src/rules-engine/rules-engine.service.js';
+import { ChannelPointsEventSubService } from '../../src/channel-points/channel-points-eventsub.service.js';
 import { Giveaway, GiveawayStatus } from '@prisma/client';
 
 describe('GiveawaysService', () => {
@@ -82,6 +83,10 @@ describe('GiveawaysService', () => {
       prefetchSubscriberSetForChannel: jest.fn().mockResolvedValue(undefined),
     };
 
+    const mockChannelPointsEventSub = {
+      ensurePointsRedemptionSubscription: jest.fn().mockResolvedValue(undefined),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         GiveawaysService,
@@ -91,6 +96,7 @@ describe('GiveawaysService', () => {
         { provide: SelectWinnerUseCase, useValue: mockSelectWinner },
         { provide: GiveawayTimerManager, useValue: mockTimerManager },
         { provide: RulesEngineService, useValue: mockRulesEngine },
+        { provide: ChannelPointsEventSubService, useValue: mockChannelPointsEventSub },
       ],
     }).compile();
 

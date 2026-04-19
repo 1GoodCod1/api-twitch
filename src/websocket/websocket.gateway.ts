@@ -46,7 +46,6 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   /** Сохраняем ссылки на колбэки Redis подписок для корректной отписки */
   private giveawayWildcardCallback?: (message: string) => void;
   private giveawayEventsCallback?: (message: string) => void;
-  private chatRawCallback?: (message: string) => void;
 
   constructor(
     private redisService: RedisService,
@@ -79,10 +78,6 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     if (this.giveawayEventsCallback) {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
-    }
-    if (this.chatRawCallback) {
-      await this.redisService.unsubscribe('chat:raw', this.chatRawCallback);
-      this.chatRawCallback = undefined;
     }
     
     // Очищаем буфер
@@ -421,33 +416,8 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   async setupRedisSubscriptions() {
     this.giveawayWildcardCallback = (message: string) => this.handleRedisMessage(message);
     this.giveawayEventsCallback = (message: string) => this.handleRedisMessage(message);
-    this.chatRawCallback = (raw: string) => this.handleChatRawMessage(raw);
-
     await this.redisService.subscribe('giveaway:*', this.giveawayWildcardCallback);
     await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
-    await this.redisService.subscribe('chat:raw', this.chatRawCallback);
-  }
-
-  private handleChatRawMessage(raw: string): void {
-    if (!this.server) return;
-    try {
-      const data = JSON.parse(raw) as {
-        streamerId: string;
-        userId: string;
-        username: string;
-        message: string;
-        timestamp: string;
-      };
-      if (!data.streamerId) return;
-      this.server.to(`streamer:${data.streamerId}`).emit('chat-message', {
-        userId: data.userId,
-        username: data.username,
-        message: data.message,
-        timestamp: data.timestamp,
-      });
-    } catch {
-      // ignore malformed
-    }
   }
 
   async onModuleInit() {

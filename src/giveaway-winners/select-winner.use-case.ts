@@ -49,13 +49,14 @@ export class SelectWinnerUseCase {
       ? Prisma.sql`AND "userId" NOT IN (${Prisma.join(excludeUserIds)})`
       : Prisma.empty;
 
+    /** Взвешенный случайный выбор: вес = entryWeight (баллы канала); равные шансы при весе 1. */
     let picked = await this.prisma.$queryRaw<RandomParticipantRow[]>`
       SELECT "userId", "twitchUserId", "twitchUsername"
       FROM "Participant"
       WHERE "giveawayId" = ${giveawayId}
         AND "isEligible" = true
         ${excludeClause}
-      ORDER BY RANDOM()
+      ORDER BY (-ln(random()) / GREATEST("entryWeight"::double precision, 1.0))
       LIMIT 1
     `;
 
@@ -65,7 +66,7 @@ export class SelectWinnerUseCase {
         FROM "Participant"
         WHERE "giveawayId" = ${giveawayId}
           ${excludeClause}
-        ORDER BY RANDOM()
+        ORDER BY (-ln(random()) / GREATEST("entryWeight"::double precision, 1.0))
         LIMIT 1
       `;
     }

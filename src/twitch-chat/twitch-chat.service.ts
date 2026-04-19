@@ -12,6 +12,7 @@ import { TwitchService } from '../twitch/twitch.service.js';
 import { WebsocketGateway } from '../websocket/websocket.gateway.js';
 import { WinnersService } from '../winners/winners.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
+import type { ChatMessagePart, StreamerChatMessagePayload } from '../websocket/websocket-events.types.js';
 
 export interface ChatMessageEvent {
   userId: string;
@@ -19,6 +20,9 @@ export interface ChatMessageEvent {
   message: string;
   channelId: string;
   timestamp: Date;
+  userColor?: string;
+  badges?: Array<{ name: string; version: string }>;
+  messageParts?: ChatMessagePart[];
 }
 
 const GIVEAWAY_CACHE_TTL_MS = 60_000; // 1 min
@@ -272,16 +276,13 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     const cacheKey = `user:twitch:${twitchUserId}`;
     const cachedId = await this.redisService.get(cacheKey);
     if (cachedId) return { id: cachedId };
-    let user = await this.prisma.user.findUnique({
+    // upsert is atomic: no TOCTOU between findUnique + create under concurrent chat messages
+    const user = await this.prisma.user.upsert({
       where: { twitchUserId },
+      create: { twitchUserId, twitchUsername: username },
+      update: {},
       select: { id: true },
     });
-    if (!user) {
-      user = await this.prisma.user.create({
-        data: { twitchUserId, twitchUsername: username },
-        select: { id: true },
-      });
-    }
     await this.redisService.set(cacheKey, user.id, USER_CACHE_TTL_SEC);
     return user;
   }
@@ -309,13 +310,14 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
       const firstGiveawayId = [...giveawayIds][0];
       const giveaway = await this.getGiveawayCached(firstGiveawayId);
       if (giveaway?.streamerId) {
-        const combined = {
+        const combined: StreamerChatMessagePayload = {
           userId: user.id,
           username: event.username,
           message: event.message,
           timestamp: event.timestamp || new Date(),
           eligible: streamerPayloads.some((p) => p.eligible || p.alreadyParticipated),
           alreadyParticipated: streamerPayloads.some((p) => p.alreadyParticipated),
+          ...this.pickRichChatFields(event),
         };
         this.websocketGateway.emitChatMessageToStreamerOnly(giveaway.streamerId, combined);
       }
@@ -347,12 +349,17 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (giveaway.status !== 'ACTIVE') {
-      await this.emitChatMessage(giveawayId, undefined, {
-        userId,
-        username,
-        message,
-        timestamp: ts,
-      });
+      await this.emitChatMessage(
+        giveawayId,
+        undefined,
+        {
+          userId,
+          username,
+          message,
+          timestamp: ts,
+        },
+        event,
+      );
       collectForStreamer?.({});
       return;
     }
@@ -367,18 +374,45 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
       timestamp: ts,
     });
 
+    const settingsEarly = (giveaway.settings as Record<string, unknown>) || {};
+    const entryEarly =
+      typeof settingsEarly.entryMode === 'string' ? settingsEarly.entryMode.trim().toLowerCase() : '';
+    if (entryEarly === 'channel_points') {
+      const fromPoints = await this.participantRegistration.hasParticipated(giveawayId, twitchUserId);
+      await this.emitChatMessage(
+        giveawayId,
+        undefined,
+        {
+          userId,
+          username,
+          message,
+          timestamp: new Date(),
+          isParticipant: fromPoints,
+          alreadyParticipated: fromPoints,
+        },
+        event,
+      );
+      collectForStreamer?.(fromPoints ? { alreadyParticipated: true } : {});
+      return;
+    }
+
     // Быстрая проверка участия через bitmap (Fast Path)
     const hasParticipated = await this.participantRegistration.hasParticipated(giveawayId, twitchUserId);
 
     if (hasParticipated) {
-      await this.emitChatMessage(giveawayId, undefined, {
-        userId,
-        username,
-        message,
-        timestamp: new Date(),
-        isParticipant: false,
-        alreadyParticipated: true,
-      });
+      await this.emitChatMessage(
+        giveawayId,
+        undefined,
+        {
+          userId,
+          username,
+          message,
+          timestamp: new Date(),
+          isParticipant: false,
+          alreadyParticipated: true,
+        },
+        event,
+      );
       collectForStreamer?.({ alreadyParticipated: true });
       return;
     }
@@ -394,15 +428,20 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
       (keyword.length > 0 && messageMatchesKeywordAsWhole(keyword, message));
 
     if (!messageMatchesKeyword) {
-      await this.emitChatMessage(giveawayId, undefined, {
-        userId,
-        username,
-        message,
-        timestamp: new Date(),
-        isParticipant: false,
-        eligible: false,
-        rejectionReason: `Напишите в чат: ${keyword || '+'}`,
-      });
+      await this.emitChatMessage(
+        giveawayId,
+        undefined,
+        {
+          userId,
+          username,
+          message,
+          timestamp: new Date(),
+          isParticipant: false,
+          eligible: false,
+          rejectionReason: `Напишите в чат: ${keyword || '+'}`,
+        },
+        event,
+      );
       collectForStreamer?.({ eligible: false });
       return;
     }
@@ -421,14 +460,19 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
       );
 
       if (registered) {
-        await this.emitChatMessage(giveawayId, undefined, {
-          userId,
-          username,
-          message,
-          timestamp: new Date(),
-          isParticipant: true,
-          eligible: true,
-        });
+        await this.emitChatMessage(
+          giveawayId,
+          undefined,
+          {
+            userId,
+            username,
+            message,
+            timestamp: new Date(),
+            isParticipant: true,
+            eligible: true,
+          },
+          event,
+        );
         collectForStreamer?.({ eligible: true });
 
         // Уведомление о новом участнике (будет батчиться в WebSocket Gateway)
@@ -469,15 +513,20 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
 
     if (queued) {
       // Уведомляем, что участник добавлен (но eligibility будет проверена асинхронно)
-      await this.emitChatMessage(giveawayId, undefined, {
-        userId,
-        username,
-        message,
-        timestamp: new Date(),
-        isParticipant: true,
-        eligible: undefined, // Pending validation
-        rejectionReason: 'Проверяем правила участия...',
-      });
+      await this.emitChatMessage(
+        giveawayId,
+        undefined,
+        {
+          userId,
+          username,
+          message,
+          timestamp: new Date(),
+          isParticipant: true,
+          eligible: undefined, // Pending validation
+          rejectionReason: 'Проверяем правила участия...',
+        },
+        event,
+      );
       collectForStreamer?.({ eligible: undefined });
 
       // Временное уведомление (будет обновлено после валидации)
@@ -490,21 +539,31 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private pickRichChatFields(event: ChatMessageEvent): Partial<StreamerChatMessagePayload> {
+    const out: Partial<StreamerChatMessagePayload> = {};
+    if (event.userColor != null && event.userColor !== '') {
+      out.userColor = event.userColor;
+    }
+    if (event.badges?.length) {
+      out.badges = event.badges;
+    }
+    if (event.messageParts?.length) {
+      out.messageParts = event.messageParts;
+    }
+    return out;
+  }
+
   private async emitChatMessage(
     giveawayId: string,
     streamerId: string | undefined,
-    chatData: {
-      userId: string;
-      username: string;
-      message: string;
-      timestamp: Date;
-      isParticipant?: boolean;
-      eligible?: boolean;
-      rejectionReason?: string;
-      alreadyParticipated?: boolean;
-    },
+    chatData: Omit<StreamerChatMessagePayload, 'userColor' | 'badges' | 'messageParts' | 'giveawayId'>,
+    sourceEvent?: ChatMessageEvent,
   ) {
-    await this.websocketGateway.emitChatMessage(giveawayId, chatData, streamerId);
+    const merged: StreamerChatMessagePayload = {
+      ...chatData,
+      ...(sourceEvent ? this.pickRichChatFields(sourceEvent) : {}),
+    };
+    await this.websocketGateway.emitChatMessage(giveawayId, merged, streamerId);
   }
 
   /**

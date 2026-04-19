@@ -5,10 +5,12 @@ import { ParticipantsService } from '../participants/participants.service.js';
 import { SelectWinnerUseCase } from '../giveaway-winners/select-winner.use-case.js';
 import { GiveawayTimerManager } from './giveaway-timer.manager.js';
 import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
-import { CreateGiveawayDto } from './dto/create-giveaway.dto.js';
+import { CreateGiveawayDto, GiveawayRulesDto } from './dto/create-giveaway.dto.js';
 import { UpdateGiveawayDto } from './dto/update-giveaway.dto.js';
+import { ChannelPointsEventSubService } from '../channel-points/channel-points-eventsub.service.js';
+import { normalizeEntryMode, readRewardIdFromSettings } from '../channel-points/channel-points.types.js';
 import { ExtendGiveawayDto } from './dto/extend-giveaway.dto.js';
-import { Giveaway, GiveawayStatus, Prisma } from '@prisma/client';
+import { Giveaway, GiveawayRule, GiveawayStatus, Prisma } from '@prisma/client';
 
 @Injectable()
 export class GiveawaysService implements OnModuleInit {
@@ -21,6 +23,7 @@ export class GiveawaysService implements OnModuleInit {
     private selectWinnerUseCase: SelectWinnerUseCase,
     private timerManager: GiveawayTimerManager,
     private rulesEngine: RulesEngineService,
+    private channelPointsEventSub: ChannelPointsEventSubService,
   ) {}
 
   onModuleInit(): void {
@@ -30,6 +33,7 @@ export class GiveawaysService implements OnModuleInit {
   }
 
   async create(streamerId: string, createDto: CreateGiveawayDto): Promise<Giveaway> {
+    this.assertChannelPointsSettings(createDto.settings, createDto.rules);
     const duration = createDto.duration ?? 0;
     const { rules: rulesDto, ...giveawayData } = createDto;
     const giveaway = await this.prisma.giveaway.create({
@@ -123,6 +127,29 @@ export class GiveawaysService implements OnModuleInit {
       throw new BadRequestException('Cannot update active giveaway');
     }
 
+    if (updateDto.settings !== undefined || updateDto.rules !== undefined) {
+      const mergedSettings = {
+        ...((giveaway.settings as Record<string, unknown> | null) ?? {}),
+        ...(typeof updateDto.settings === 'object' && updateDto.settings !== null
+          ? (updateDto.settings as Record<string, unknown>)
+          : {}),
+      };
+      const rulesFromGiveaway = (giveaway as { rules?: GiveawayRule | null }).rules;
+      const mergedRules =
+        updateDto.rules ??
+        (rulesFromGiveaway
+          ? ({
+              accountAgeDaysMin: rulesFromGiveaway.accountAgeDaysMin ?? undefined,
+              followWithinDays: rulesFromGiveaway.followWithinDays ?? undefined,
+              subOnly: rulesFromGiveaway.subOnly,
+              excludeVip: rulesFromGiveaway.excludeVip,
+              excludeMod: rulesFromGiveaway.excludeMod,
+              messagesMin: rulesFromGiveaway.messagesMin ?? undefined,
+            } satisfies GiveawayRulesDto)
+          : undefined);
+      this.assertChannelPointsSettings(mergedSettings, mergedRules);
+    }
+
     const { rules: rulesDto, ...data } = updateDto;
     await this.prisma.giveaway.update({
       where: { id },
@@ -168,70 +195,91 @@ export class GiveawaysService implements OnModuleInit {
       throw new BadRequestException('Giveaway must be in PENDING status to start');
     }
 
-    const activeCount = await this.prisma.giveaway.count({
-      where: { streamerId, status: GiveawayStatus.ACTIVE },
-    });
-    if (activeCount >= 2) {
-      throw new BadRequestException('Максимум 2 активных розыгрыша одновременно');
+    // Streamer-level lock: prevents two concurrent starts for different giveaways
+    // of the same streamer both passing the activeCount < 2 check simultaneously.
+    const streamerLockKey = `giveaway:streamer:start:lock:${streamerId}`;
+    const streamerLockAcquired = await this.redisService.setnx(streamerLockKey, id);
+    if (!streamerLockAcquired) {
+      throw new BadRequestException('Другой розыгрыш запускается прямо сейчас, попробуйте через секунду');
     }
+    await this.redisService.expire(streamerLockKey, 15);
 
-    const lockKey = `giveaway:lock:${id}`;
-    const lockAcquired = await this.redisService.setnx(lockKey, 'true');
-    
-    if (!lockAcquired) {
-      throw new BadRequestException('Giveaway is already starting');
-    }
+    try {
+      const activeCount = await this.prisma.giveaway.count({
+        where: { streamerId, status: GiveawayStatus.ACTIVE },
+      });
+      if (activeCount >= 2) {
+        throw new BadRequestException('Максимум 2 активных розыгрыша одновременно');
+      }
 
-    const startedAt = new Date();
-    const withTimer = (giveaway.duration ?? 0) > 0;
-    let endedAt: Date | null = null;
-    if (withTimer) {
-      endedAt = new Date(startedAt);
-      endedAt.setMinutes(endedAt.getMinutes() + giveaway.duration);
-    }
+      const lockKey = `giveaway:lock:${id}`;
+      const lockAcquired = await this.redisService.setnx(lockKey, 'true');
+      if (!lockAcquired) {
+        throw new BadRequestException('Giveaway is already starting');
+      }
 
-    const updated = await this.prisma.giveaway.update({
-      where: { id },
-      data: {
-        status: GiveawayStatus.ACTIVE,
-        startedAt,
-        ...(endedAt && { endedAt }),
-      },
-      include: { streamer: true },
-    });
+      const startedAt = new Date();
+      const withTimer = (giveaway.duration ?? 0) > 0;
+      let endedAt: Date | null = null;
+      if (withTimer) {
+        endedAt = new Date(startedAt);
+        endedAt.setMinutes(endedAt.getMinutes() + giveaway.duration);
+      }
 
-    await this.redisService.expire(lockKey, withTimer ? giveaway.duration! * 60 : 24 * 60 * 60);
-    await this.redisService.publish(
-      'giveaway:events',
-      JSON.stringify({
-        event: 'giveaway-started',
-        giveawayId: id,
-        streamerId: updated.streamerId,
-        channelId: updated.streamer.twitchChannelId,
-        channelLogin: updated.streamer.twitchUsername?.toLowerCase() || '',
-      }),
-    );
+      const updated = await this.prisma.giveaway.update({
+        where: { id },
+        data: {
+          status: GiveawayStatus.ACTIVE,
+          startedAt,
+          ...(endedAt && { endedAt }),
+        },
+        include: { streamer: true },
+      });
 
-    const rulesRow = await this.prisma.giveawayRule.findUnique({
-      where: { giveawayId: id },
-    });
-    if (rulesRow?.subOnly) {
-      void this.rulesEngine
-        .prefetchSubscriberSetForChannel(updated.streamer.twitchChannelId, updated.streamer.accessToken)
-        .catch((err: unknown) =>
+      await this.redisService.expire(lockKey, withTimer ? giveaway.duration! * 60 : 24 * 60 * 60);
+      await this.redisService.publish(
+        'giveaway:events',
+        JSON.stringify({
+          event: 'giveaway-started',
+          giveawayId: id,
+          streamerId: updated.streamerId,
+          channelId: updated.streamer.twitchChannelId,
+          channelLogin: updated.streamer.twitchUsername?.toLowerCase() || '',
+        }),
+      );
+
+      const st = (updated.settings as Record<string, unknown> | null) ?? {};
+      if (normalizeEntryMode(st.entryMode) === 'channel_points') {
+        void this.channelPointsEventSub.ensurePointsRedemptionSubscription(updated.streamerId).catch((err: unknown) =>
           this.logger.warn(
-            `prefetchSubscriberSetForChannel failed: ${err instanceof Error ? err.message : String(err)}`,
+            `EventSub channel points: ${err instanceof Error ? err.message : String(err)}`,
           ),
         );
-    }
+      }
 
-    if (withTimer && endedAt) {
-      this.timerManager.scheduleEnd(id, streamerId, endedAt, () =>
-        this.end(id, streamerId).then(() => {}),
-      );
-    }
+      const rulesRow = await this.prisma.giveawayRule.findUnique({
+        where: { giveawayId: id },
+      });
+      if (rulesRow?.subOnly) {
+        void this.rulesEngine
+          .prefetchSubscriberSetForChannel(updated.streamer.twitchChannelId, updated.streamer.accessToken)
+          .catch((err: unknown) =>
+            this.logger.warn(
+              `prefetchSubscriberSetForChannel failed: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+      }
 
-    return updated;
+      if (withTimer && endedAt) {
+        this.timerManager.scheduleEnd(id, streamerId, endedAt, () =>
+          this.end(id, streamerId).then(() => {}),
+        );
+      }
+
+      return updated;
+    } finally {
+      await this.redisService.getClient().del(streamerLockKey);
+    }
   }
 
   /** Завершить все активные розыгрыши стримера (при выходе — очистка пулов участников и т.д.). */
@@ -263,10 +311,11 @@ export class GiveawaysService implements OnModuleInit {
 
     const lockKey = `giveaway:lock:${id}`;
     const lockAcquired = await this.redisService.setnx(`${lockKey}:ending`, 'true');
-    
     if (!lockAcquired) {
       throw new BadRequestException('Giveaway is already ending');
     }
+    // Ensure the lock always expires so a crashed process can't block future end() calls
+    await this.redisService.expire(`${lockKey}:ending`, 60);
 
     const updated = await this.prisma.giveaway.update({
       where: { id },
@@ -407,5 +456,33 @@ export class GiveawaysService implements OnModuleInit {
       }),
     );
     return this.findOne(id);
+  }
+
+  private assertChannelPointsSettings(settings: unknown, rules?: GiveawayRulesDto): void {
+    const s =
+      settings && typeof settings === 'object' ? (settings as Record<string, unknown>) : null;
+    if (!s || normalizeEntryMode(s.entryMode) !== 'channel_points') return;
+    if (!readRewardIdFromSettings(s)) {
+      throw new BadRequestException(
+        'Для режима «Баллы канала» укажите ID кастомной награды (Twitch → Панель создателя → Награды канала → награда → ID в URL).',
+      );
+    }
+    if (this.rulesBlockChannelPoints(rules)) {
+      throw new BadRequestException(
+        'Режим баллов канала несовместим с дополнительными правилами чата — снимите их или выберите вход через чат.',
+      );
+    }
+  }
+
+  private rulesBlockChannelPoints(rules?: GiveawayRulesDto): boolean {
+    if (!rules) return false;
+    return (
+      rules.followWithinDays != null ||
+      rules.accountAgeDaysMin != null ||
+      rules.subOnly === true ||
+      rules.excludeVip === true ||
+      rules.excludeMod === true ||
+      rules.messagesMin != null
+    );
   }
 }
