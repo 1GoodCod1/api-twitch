@@ -20,7 +20,6 @@ export class AiAnalysisController {
     @Param('userId', ParseUUIDPipe) userId: string,
     @Query('winnerId') winnerId?: string,
   ) {
-    // Если указан winnerId, проверяем что winner принадлежит стримеру
     if (winnerId) {
       await this.winnersService.findOne(winnerId, streamer.id);
     }
@@ -33,7 +32,6 @@ export class AiAnalysisController {
     @Param('userId', ParseUUIDPipe) userId: string,
     @Query('winnerId') winnerId?: string,
   ) {
-    // Если указан winnerId, проверяем что winner принадлежит стримеру
     if (winnerId) {
       await this.winnersService.findOne(winnerId, streamer.id);
     }

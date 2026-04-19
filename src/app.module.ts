@@ -36,7 +36,7 @@ import configuration from './config/configuration';
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
-        limit: 300, // dashboard polls giveaways + winners; 100 was too low
+        limit: 300,
       },
     ]),
     BullModule.forRootAsync({

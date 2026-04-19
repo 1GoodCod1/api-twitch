@@ -6,7 +6,6 @@ import { WinnerRespondDto } from './dto/winner-respond.dto';
 import { TwitchUsernameParamDto, TwitchSearchQueryDto } from './dto/twitch-search.dto';
 import { BruteForceGuard } from '../common/guards/brute-force.guard';
 
-/** Строже глобального: 30 запросов в минуту с одного IP на все /public/* */
 @Throttle({ default: { limit: 30, ttl: 60000 } })
 @Controller('public')
 export class PublicController {
@@ -19,8 +18,6 @@ export class PublicController {
   async getActiveGiveaways() {
     return this.publicService.getActiveGiveaways();
   }
-
-  /** Более специфичный маршрут — до twitch/user/:username, иначе Nest может отдать 404 */
   @Get('twitch/user/:userId/stats')
   async getTwitchUserStats(
     @Param('userId') userId: string,
@@ -46,19 +43,16 @@ export class PublicController {
 
   @Get('stream/:channelId/live')
   async getStreamerLive(@Param('channelId') channelId: string) {
-    // channelId is Twitch user ID (numeric string), validate length
     if (!channelId || channelId.length > 20 || !/^\d+$/.test(channelId)) {
       return { live: false };
     }
     return this.publicService.getStreamerLiveStatus(channelId);
   }
 
-  // Строже rate limit для winner endpoints (защита от brute force)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseInterceptors(BruteForceGuard)
   @Get('winner/:token')
   async getWinnerByToken(@Param('token') token: string) {
-    // Validate token format (should be hex string, 32-64 chars)
     if (!token || token.length < 32 || token.length > 64 || !/^[a-f0-9]+$/.test(token)) {
       return { error: 'Invalid token format' };
     }
@@ -73,7 +67,6 @@ export class PublicController {
     @Param('token') token: string,
     @Body() body: WinnerRespondDto,
   ) {
-    // Validate token format
     if (!token || token.length < 32 || token.length > 64 || !/^[a-f0-9]+$/.test(token)) {
       return { success: false, error: 'Invalid token format' };
     }

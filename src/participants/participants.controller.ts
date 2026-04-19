@@ -20,7 +20,6 @@ export class ParticipantsController {
     @Param('giveawayId', ParseUUIDPipe) giveawayId: string,
     @Query('eligible') eligibleOnly?: string,
   ) {
-    // Проверяем, что giveaway принадлежит текущему стримеру
     await this.giveawaysService.findOne(giveawayId, streamer.id);
     const eligible = eligibleOnly === 'true';
     return this.participantsService.getParticipants(giveawayId, eligible);
@@ -32,7 +31,6 @@ export class ParticipantsController {
     @Param('giveawayId', ParseUUIDPipe) giveawayId: string,
     @Query('eligible') eligibleOnly?: string,
   ) {
-    // Проверяем, что giveaway принадлежит текущему стримеру
     await this.giveawaysService.findOne(giveawayId, streamer.id);
     const eligible = eligibleOnly === 'true';
     return this.participantsService.getParticipantCount(giveawayId, eligible);

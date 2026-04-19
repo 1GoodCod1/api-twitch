@@ -46,6 +46,7 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   /** Сохраняем ссылки на колбэки Redis подписок для корректной отписки */
   private giveawayWildcardCallback?: (message: string) => void;
   private giveawayEventsCallback?: (message: string) => void;
+  private chatRawCallback?: (message: string) => void;
 
   constructor(
     private redisService: RedisService,
@@ -71,7 +72,6 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     }
     this.flushParticipantJoinedBuffer();
     
-    // Отписываемся от Redis каналов
     if (this.giveawayWildcardCallback) {
       await this.redisService.unsubscribe('giveaway:*', this.giveawayWildcardCallback);
       this.giveawayWildcardCallback = undefined;
@@ -79,6 +79,10 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     if (this.giveawayEventsCallback) {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
+    }
+    if (this.chatRawCallback) {
+      await this.redisService.unsubscribe('chat:raw', this.chatRawCallback);
+      this.chatRawCallback = undefined;
     }
     
     // Очищаем буфер
@@ -293,13 +297,11 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
    * Вместо мгновенной отправки, накапливаем и отправляем батчами
    */
   emitParticipantJoined(giveawayId: string, participant: ParticipantJoinedPayload) {
-    // Добавляем в буфер
     if (!this.participantJoinedBuffer.has(giveawayId)) {
       this.participantJoinedBuffer.set(giveawayId, []);
     }
     this.participantJoinedBuffer.get(giveawayId)!.push(participant);
 
-    // Если буфер для этого розыгрыша заполнен, сбрасываем немедленно
     if (this.participantJoinedBuffer.get(giveawayId)!.length >= PARTICIPANT_BATCH_MAX) {
       this.flushParticipantJoinedBufferForGiveaway(giveawayId);
     }
@@ -320,16 +322,10 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   private flushParticipantJoinedBufferForGiveaway(giveawayId: string): void {
     const participants = this.participantJoinedBuffer.get(giveawayId);
     if (!participants || participants.length === 0) return;
-
-    // Очищаем буфер
     this.participantJoinedBuffer.set(giveawayId, []);
-
-    // Отправляем батч
     if (participants.length === 1) {
-      // Если только один участник, отправляем как обычно
       this.server.to(`giveaway:${giveawayId}`).emit('participant-joined', participants[0]);
     } else {
-      // Отправляем массив участников (batch)
       this.server.to(`giveaway:${giveawayId}`).emit('participants-joined-batch', {
         participants,
         count: participants.length,
@@ -367,8 +363,6 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
       this.server.to(`streamer:${streamerId}`).emit('chat-message', { ...chatData, giveawayId });
     }
   }
-
-  /** Одно сообщение в единый чат стримера (без дублирования при нескольких розыгрышах). */
   emitChatMessageToStreamerOnly(streamerId: string, chatData: StreamerChatMessagePayload) {
     this.server.to(`streamer:${streamerId}`).emit('chat-message', chatData);
   }
@@ -394,7 +388,6 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
 
       switch (event) {
         case 'participant-joined':
-          // Используем батчинг вместо прямой отправки
           this.emitParticipantJoined(giveawayId, payload as ParticipantJoinedPayload);
           break;
         case 'participant-count': {
@@ -406,7 +399,6 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
           this.emitGiveawayStarted(giveawayId, (payload ?? {}) as Giveaway | Record<string, unknown>);
           break;
         case 'giveaway-ended':
-          // При завершении розыгрыша, сбрасываем оставшиеся участники
           this.flushParticipantJoinedBufferForGiveaway(giveawayId);
           this.emitGiveawayEnded(
             giveawayId,
@@ -427,12 +419,35 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   }
 
   async setupRedisSubscriptions() {
-    // Сохраняем ссылки на колбэки для корректной отписки
     this.giveawayWildcardCallback = (message: string) => this.handleRedisMessage(message);
     this.giveawayEventsCallback = (message: string) => this.handleRedisMessage(message);
-    
+    this.chatRawCallback = (raw: string) => this.handleChatRawMessage(raw);
+
     await this.redisService.subscribe('giveaway:*', this.giveawayWildcardCallback);
     await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
+    await this.redisService.subscribe('chat:raw', this.chatRawCallback);
+  }
+
+  private handleChatRawMessage(raw: string): void {
+    if (!this.server) return;
+    try {
+      const data = JSON.parse(raw) as {
+        streamerId: string;
+        userId: string;
+        username: string;
+        message: string;
+        timestamp: string;
+      };
+      if (!data.streamerId) return;
+      this.server.to(`streamer:${data.streamerId}`).emit('chat-message', {
+        userId: data.userId,
+        username: data.username,
+        message: data.message,
+        timestamp: data.timestamp,
+      });
+    } catch {
+      // ignore malformed
+    }
   }
 
   async onModuleInit() {

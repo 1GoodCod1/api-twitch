@@ -65,6 +65,8 @@ interface ChatMessageBatchRow {
 export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
   /** Канал -> множество id активных розыгрышей (до 2 на стримера). */
   private activeGiveaways = new Map<string, Set<string>>();
+  /** giveawayId -> twitchUserId победителей, ожидающих ответа в чате */
+  private pendingWinnersByGiveaway = new Map<string, Set<string>>();
   private giveawayCache = new Map<
     string,
     { giveaway: { id: string; status: string; streamerId: string; streamer: unknown; rules: unknown; settings: unknown }; expiresAt: number }
@@ -72,8 +74,9 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
   private chatMessageBuffer: ChatMessageBatchRow[] = [];
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   
-  /** Сохраняем ссылку на колбэк Redis подписки для корректной отписки */
+  /** Сохраняем ссылки на колбэки Redis подписок для корректной отписки */
   private giveawayEventsCallback?: (message: string) => void;
+  private giveawayWildcardCallback?: (message: string) => void;
 
   constructor(
     private prisma: PrismaService,
@@ -95,21 +98,24 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
-    // Отписываемся от Redis канала
+    if (this.giveawayWildcardCallback) {
+      await this.redisService.unsubscribe('giveaway:*', this.giveawayWildcardCallback);
+      this.giveawayWildcardCallback = undefined;
+    }
     if (this.giveawayEventsCallback) {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
     }
-    
+
     if (this.flushTimer) {
       clearInterval(this.flushTimer);
       this.flushTimer = null;
     }
     await this.flushChatMessageBuffer();
-    
-    // Очищаем кеши
+
     this.activeGiveaways.clear();
     this.giveawayCache.clear();
+    this.pendingWinnersByGiveaway.clear();
   }
 
   /** Flush batched chat messages to DB (createMany). */
@@ -144,6 +150,23 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
   // TODO(prod): при переходе стримера в офлайн — завершать активные розыгрыши этого стримера, отписывать чат (unregisterGiveaway), для безопасности
   private async setupGiveawayEventsSubscription() {
     // Сохраняем ссылку на колбэк для корректной отписки в onModuleDestroy
+    // giveaway:* — winner-selected (нужен для отслеживания pending winners)
+    this.giveawayWildcardCallback = (message: string) => {
+      try {
+        const data = JSON.parse(message);
+        if (data.event === 'winner-selected' && data.giveawayId) {
+          const twitchUserId = (data.payload as { twitchUserId?: string } | undefined)?.twitchUserId;
+          if (twitchUserId) {
+            if (!this.pendingWinnersByGiveaway.has(data.giveawayId)) {
+              this.pendingWinnersByGiveaway.set(data.giveawayId, new Set());
+            }
+            this.pendingWinnersByGiveaway.get(data.giveawayId)!.add(twitchUserId);
+          }
+        }
+      } catch { /* ignore */ }
+    };
+    await this.redisService.subscribe('giveaway:*', this.giveawayWildcardCallback);
+
     this.giveawayEventsCallback = (message: string) => {
       try {
         const data = JSON.parse(message);
@@ -159,6 +182,7 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
             if (giveawayId) {
               this.invalidateGiveawayCache(giveawayId);
               this.unregisterGiveaway(giveawayId);
+              this.pendingWinnersByGiveaway.delete(giveawayId);
             }
             break;
         }
@@ -275,9 +299,11 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     const streamerPayloads: { eligible?: boolean; alreadyParticipated?: boolean }[] = [];
     const collectForStreamer = (p: { eligible?: boolean; alreadyParticipated?: boolean }) => streamerPayloads.push(p);
 
-    for (const giveawayId of giveawayIds) {
-      await this.processChatMessageForGiveaway(giveawayId, event, user.id, collectForStreamer);
-    }
+    await Promise.all(
+      [...giveawayIds].map((giveawayId) =>
+        this.processChatMessageForGiveaway(giveawayId, event, user.id, collectForStreamer),
+      ),
+    );
 
     if (streamerPayloads.length > 0) {
       const firstGiveawayId = [...giveawayIds][0];
@@ -305,7 +331,14 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     const { userId: twitchUserId, username, message, timestamp } = event;
     const ts = timestamp || new Date();
 
-    await this.winnersService.respondByChatMessage(giveawayId, twitchUserId, message, username, ts);
+    // DB-запрос только если у этого розыгрыша есть победитель, ожидающий ответа в чате
+    if (this.pendingWinnersByGiveaway.get(giveawayId)?.has(twitchUserId)) {
+      const responded = await this.winnersService.respondByChatMessage(giveawayId, twitchUserId, message, username, ts);
+      if (responded) {
+        // Победитель уже ответил — убираем из pending, чтобы больше не делать DB-запросы
+        this.pendingWinnersByGiveaway.get(giveawayId)?.delete(twitchUserId);
+      }
+    }
 
     const giveaway = await this.getGiveawayCached(giveawayId);
 

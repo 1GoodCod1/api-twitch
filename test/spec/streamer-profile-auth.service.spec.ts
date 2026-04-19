@@ -1,0 +1,62 @@
+jest.mock('../../src/twitch/twitch.service', () => ({
+  TwitchService: class TwitchServiceStub {},
+}));
+
+import { Test, TestingModule } from '@nestjs/testing';
+import { StreamerProfileAuthService } from '../../src/auth/streamer-profile-auth.service';
+import { StreamersService } from '../../src/streamers/streamers.service';
+import { TwitchService } from '../../src/twitch/twitch.service';
+import { CryptoService } from '../../src/common/crypto/crypto.service';
+import { Streamer, StreamerRole } from '@prisma/client';
+
+describe('StreamerProfileAuthService', () => {
+  let service: StreamerProfileAuthService;
+
+  const mockStreamer: Streamer = {
+    id: 'streamer-1',
+    userId: null,
+    twitchChannelId: 'twitch-123',
+    twitchChannelName: 'Channel',
+    twitchUsername: 'channel',
+    twitchAvatar: null,
+    email: null,
+    accessToken: 'access',
+    refreshToken: 'refresh',
+    tokenExpiresAt: new Date(),
+    role: StreamerRole.STREAMER,
+    isActive: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        StreamerProfileAuthService,
+        {
+          provide: CryptoService,
+          useValue: { decrypt: jest.fn(), encrypt: jest.fn() },
+        },
+        { provide: TwitchService, useValue: { getCurrentUser: jest.fn().mockResolvedValue(null) } },
+        { provide: StreamersService, useValue: { update: jest.fn() } },
+      ],
+    }).compile();
+
+    service = module.get<StreamerProfileAuthService>(StreamerProfileAuthService);
+  });
+
+  it('возвращает профиль без токенов', async () => {
+    const result = await service.getProfileForClient(mockStreamer);
+
+    expect(result).toEqual({
+      id: mockStreamer.id,
+      twitchChannelId: mockStreamer.twitchChannelId,
+      twitchChannelName: mockStreamer.twitchChannelName,
+      twitchUsername: mockStreamer.twitchUsername,
+      twitchAvatar: mockStreamer.twitchAvatar,
+      profileImageUrl: undefined,
+      displayName: mockStreamer.twitchChannelName ?? undefined,
+      role: 'STREAMER',
+    });
+  });
+});

@@ -13,10 +13,8 @@ export interface TwitchUserStats {
   displayName: string;
   avatar?: string;
   accountAgeDays: number;
-  /** Дата создания аккаунта Twitch (до минут), для отображения «Аккаунт создан X г Y мес Z д … мин» */
   createdAt?: Date;
   followage?: number;
-  /** Дата подписки на канал (ISO), для отображения "отслеживает X г Y мес ... мин" */
   followedAt?: string;
   followersCount?: number;
   followingCount?: number;
@@ -103,8 +101,6 @@ export class PublicService {
 
     const created_at = (twitchUser as { created_at?: string }).created_at;
     const accountAge = created_at ? this.calculateAccountAge(created_at) : 0;
-
-    // Follow status требует user token стримера и scope moderator:read:followers (app token не подходит)
     let followage: number | undefined;
     let followedAt: string | undefined;
     if (streamerChannelId) {
@@ -163,8 +159,6 @@ export class PublicService {
 
     const participationCount = user?.participants.length || 0;
     const winCount = user?.winners.length || 0;
-
-    // Сообщений в чате этого стримера за всё время (по записям бота)
     let messageCount = 0;
     if (user) {
       if (streamerChannelId) {
@@ -206,8 +200,6 @@ export class PublicService {
     if (!appAccessToken) return [];
     return this.twitchService.searchUsers(query, appAccessToken);
   }
-
-  /** Статус стрима: онлайн/офлайн по channelId (Twitch user id стримера). */
   async getStreamerLiveStatus(channelId: string): Promise<{
     live: boolean;
     title?: string;

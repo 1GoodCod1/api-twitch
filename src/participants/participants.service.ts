@@ -129,10 +129,7 @@ export class ParticipantsService {
         await this.redisService.incr(key);
         await this.redisService.expire(key, 24 * 60 * 60);
       } else {
-        // Атомарный декремент с защитой от отрицательных значений
-        // Используем Lua-скрипт или DECR с последующей проверкой
         const newVal = await this.redisService.getClient().decr(key);
-        // Если стало отрицательным (race condition), сбрасываем в 0
         if (newVal < 0) {
           await this.redisService.set(key, '0', 24 * 60 * 60);
         }

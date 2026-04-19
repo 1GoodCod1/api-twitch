@@ -4,13 +4,13 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { StreamerInvitesModule } from '../streamer-invites/streamer-invites.module';
 import { StreamerInvitesAdminController } from '../streamer-invites/streamer-invites.admin.controller';
 import { AdminController } from './admin.controller';
-import { AdminService } from './admin.service';
+import { AdminCrudService } from './admin-crud.service';
+import { AdminReactAdminService } from './admin-react-admin.service';
 
 @Module({
   imports: [ConfigModule, PrismaModule, StreamerInvitesModule],
-  /** StreamerInvitesAdminController раньше AdminController — литеральный `streamer-invites` vs `:resource`. */
   controllers: [StreamerInvitesAdminController, AdminController],
-  providers: [AdminService],
-  exports: [AdminService],
+  providers: [AdminCrudService, AdminReactAdminService],
+  exports: [AdminCrudService, AdminReactAdminService],
 })
 export class AdminModule {}

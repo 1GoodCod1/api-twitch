@@ -102,30 +102,27 @@ export class SessionValidationService {
 
     switch (level) {
       case SecurityLevel.STRICT:
-        // Строгая проверка: IP должен совпадать точно
         return {
-          riskScore: 50, // Критично
+          riskScore: 50, 
           details: { ...details, reason: 'Exact IP mismatch (strict mode)' },
         };
 
       case SecurityLevel.MODERATE:
-        // Умеренная проверка: IP должен быть в той же подсети /24
         const sameSubnet = this.isSameSubnet(storedIp, currentIp, 24);
         if (sameSubnet) {
           return {
-            riskScore: 10, // Небольшой риск (динамический IP в той же сети)
+            riskScore: 10,
             details: { ...details, reason: 'IP changed within same subnet', subnet: true },
           };
         }
         return {
-          riskScore: 40, // Высокий риск (другая подсеть)
+          riskScore: 40,
           details: { ...details, reason: 'IP changed to different subnet', subnet: false },
         };
 
       case SecurityLevel.RELAXED:
-        // Мягкая проверка: только логируем, не блокируем
         return {
-          riskScore: 5, // Минимальный риск
+          riskScore: 5, 
           details: { ...details, reason: 'IP changed (relaxed mode - allowed)' },
         };
 

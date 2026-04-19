@@ -22,7 +22,7 @@ function isPrismaRecordNotFoundError(
   );
 }
 
-interface QueryOptions {
+export interface AdminListQueryOptions {
   sort?: string;
   order?: 'ASC' | 'DESC';
   skip?: number;
@@ -30,12 +30,10 @@ interface QueryOptions {
 }
 
 /**
- * Сервис для работы с админ-панелью
- * Предоставляет универсальный CRUD для всех моделей Prisma
+ * Универсальный CRUD по разрешённым моделям Prisma (без знания формата react-admin).
  */
 @Injectable()
-export class AdminService {
-  // Разрешенные модели для админ-панели
+export class AdminCrudService {
   private readonly allowedModels = [
     'user',
     'streamer',
@@ -48,7 +46,6 @@ export class AdminService {
     'aIAnalysis',
   ];
 
-  // Маппинг имен ресурсов react-admin на модели Prisma
   private readonly resourceMapping: Record<string, string> = {
     users: 'user',
     streamers: 'streamer',
@@ -61,12 +58,12 @@ export class AdminService {
     aiAnalysis: 'aIAnalysis',
   };
 
-  // Поля, запрещённые для записи через generic admin CRUD.
-  // Защищает чувствительные данные (токены, роли, privilege escalation).
   private readonly blockedWriteFields: Record<string, readonly string[]> = {
     streamers: ['accessToken', 'refreshToken', 'role', 'tokenExpiresAt', 'userId'],
     users: ['passwordHash', 'role'],
   };
+
+  constructor(private readonly prisma: PrismaService) {}
 
   private sanitizeWriteData(
     resource: string,
@@ -82,11 +79,27 @@ export class AdminService {
     return sanitized;
   }
 
-  constructor(private readonly prisma: PrismaService) {}
+  private assertRequestBody(data: unknown): asserts data is Record<string, unknown> {
+    if (!data || typeof data !== 'object') {
+      throw new BadRequestException('Invalid data format');
+    }
+  }
+
+  private assertResourceId(id: string): void {
+    if (!id || typeof id !== 'string') {
+      throw new BadRequestException('Invalid ID format');
+    }
+  }
+
+  private assertIdsQuery(ids: unknown): asserts ids is string[] {
+    if (!Array.isArray(ids)) {
+      throw new BadRequestException('ids must be an array');
+    }
+  }
 
   private getModel(resource: string): PrismaModelDelegate {
     const modelName = this.resourceMapping[resource] || resource;
-    
+
     if (!this.allowedModels.includes(modelName)) {
       throw new BadRequestException(`Resource ${resource} is not allowed`);
     }
@@ -104,7 +117,7 @@ export class AdminService {
 
   async getList(
     resource: string,
-    options: QueryOptions,
+    options: AdminListQueryOptions,
     filters: Record<string, unknown>,
   ): Promise<{ data: object[]; total: number }> {
     const model = this.getModel(resource);
@@ -142,9 +155,9 @@ export class AdminService {
   }
 
   async create(resource: string, data: Record<string, unknown>) {
+    this.assertRequestBody(data);
     const model = this.getModel(resource);
 
-    // Удаляем поля, которые генерируются автоматически
     const { id, createdAt, updatedAt, ...createData } = data;
     const safeData = this.sanitizeWriteData(resource, createData);
 
@@ -154,9 +167,10 @@ export class AdminService {
   }
 
   async update(resource: string, id: string, data: Record<string, unknown>) {
+    this.assertRequestBody(data);
+    this.assertResourceId(id);
     const model = this.getModel(resource);
 
-    // Удаляем поля, которые не должны обновляться
     const { id: _id, createdAt, updatedAt, ...updateData } = data;
     const safeData = this.sanitizeWriteData(resource, updateData);
 
@@ -174,6 +188,7 @@ export class AdminService {
   }
 
   async delete(resource: string, id: string) {
+    this.assertResourceId(id);
     const model = this.getModel(resource);
 
     try {
@@ -189,6 +204,7 @@ export class AdminService {
   }
 
   async getMany(resource: string, ids: string[]) {
+    this.assertIdsQuery(ids);
     const model = this.getModel(resource);
 
     return model.findMany({
@@ -204,7 +220,7 @@ export class AdminService {
     resource: string,
     targetField: string,
     targetId: string,
-    options: QueryOptions,
+    options: AdminListQueryOptions,
     filters: Record<string, unknown>,
   ): Promise<{ data: object[]; total: number }> {
     const model = this.getModel(resource);
@@ -231,14 +247,11 @@ export class AdminService {
     return { data, total };
   }
 
-  /**
-   * Построение where clause для фильтрации
-   * Поддерживает:
-   * - Точное совпадение: field=value
-   * - Массив значений (IN): field=[value1, value2] (для getMany)
-   * - Поиск по подстроке: field_like=value
-   * - Диапазон: field_gte=value, field_lte=value
-   */
+  async removeResource(resource: string, id: string): Promise<{ id: string }> {
+    await this.delete(resource, id);
+    return { id };
+  }
+
   private buildWhereClause(filters: Record<string, unknown>): Record<string, unknown> {
     const where: Record<string, unknown> = {};
 
@@ -247,16 +260,13 @@ export class AdminService {
         continue;
       }
 
-      // Search by substring
       if (key.endsWith('_like')) {
         const field = key.replace('_like', '');
         where[field] = {
           contains: value,
           mode: 'insensitive',
         };
-      }
-      // Greater than or equal
-      else if (key.endsWith('_gte')) {
+      } else if (key.endsWith('_gte')) {
         const field = key.replace('_gte', '');
         const prev = where[field];
         where[field] = {
@@ -265,9 +275,7 @@ export class AdminService {
             : {}),
           gte: value,
         };
-      }
-      // Less than or equal
-      else if (key.endsWith('_lte')) {
+      } else if (key.endsWith('_lte')) {
         const field = key.replace('_lte', '');
         const prev = where[field];
         where[field] = {
@@ -276,15 +284,11 @@ export class AdminService {
             : {}),
           lte: value,
         };
-      }
-      // Array of values (for getMany) - use IN operator
-      else if (Array.isArray(value)) {
+      } else if (Array.isArray(value)) {
         where[key] = {
           in: value,
         };
-      }
-      // Exact match
-      else {
+      } else {
         where[key] = value;
       }
     }

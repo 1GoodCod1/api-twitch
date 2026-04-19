@@ -206,6 +206,7 @@ export class GiveawaysService implements OnModuleInit {
       JSON.stringify({
         event: 'giveaway-started',
         giveawayId: id,
+        streamerId: updated.streamerId,
         channelId: updated.streamer.twitchChannelId,
         channelLogin: updated.streamer.twitchUsername?.toLowerCase() || '',
       }),

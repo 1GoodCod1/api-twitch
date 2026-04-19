@@ -4,6 +4,10 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
+import { TwitchStreamerAuthService } from './twitch-streamer-auth.service';
+import { StreamerJwtAuthService } from './streamer-jwt-auth.service';
+import { StreamerProfileAuthService } from './streamer-profile-auth.service';
+import { AuthSessionFlowService } from './auth-session-flow.service';
 import { TwitchStrategy } from './strategies/twitch.strategy';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { OAuthExceptionFilter } from './filters/oauth-exception.filter';
@@ -34,6 +38,10 @@ import { RedisModule } from '../redis/redis.module';
   ],
   controllers: [AuthController],
   providers: [
+    TwitchStreamerAuthService,
+    StreamerJwtAuthService,
+    StreamerProfileAuthService,
+    AuthSessionFlowService,
     AuthService,
     TwitchStrategy,
     JwtStrategy,

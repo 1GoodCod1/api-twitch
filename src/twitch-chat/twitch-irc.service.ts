@@ -22,13 +22,17 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   
   /** channelLogin (lowercase) -> channelId (Twitch user id) для вызова handleChatMessage */
   private loginToChannelId = new Map<string, string>();
+  /** channelId -> внутренний streamerId (DB id) — для маршрутизации chat:raw */
+  private channelIdToStreamerId = new Map<string, string>();
   /** giveawayId -> channelLogin для part при окончании розыгрыша */
   private giveawayIdToLogin = new Map<string, string>();
   private joinedChannels = new Set<string>();
-  
+  /** channelId -> true: уже подписаны на stream.offline/online через EventSub */
+  private streamEventSubChannels = new Set<string>();
+
   // Ограничения для предотвращения утечек памяти
   private readonly MAX_CHANNELS = 100;
-  
+
   /** Сохраняем ссылку на колбэк Redis подписки для корректной отписки */
   private giveawayEventsCallback?: (message: string) => void;
 
@@ -73,18 +77,36 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       this.chatClient.onMessage((channel, user, text, msg) => {
         const channelLogin = channel.toLowerCase().replace('#', '');
         const channelId = this.loginToChannelId.get(channelLogin);
-        
+
         if (!channelId) return;
+
+        const trimmedText = text.trim();
+        const timestamp = new Date();
+
+        // Мгновенная публикация для WebSocket-отображения (до Bull queue)
+        const streamerId = this.channelIdToStreamerId.get(channelId);
+        if (streamerId) {
+          void this.redisService.publish(
+            'chat:raw',
+            JSON.stringify({
+              streamerId,
+              userId: msg.userInfo.userId,
+              username: msg.userInfo.displayName || msg.userInfo.userName,
+              message: trimmedText,
+              timestamp: timestamp.toISOString(),
+            }),
+          );
+        }
 
         const event: ChatMessageEvent = {
           userId: msg.userInfo.userId,
           username: msg.userInfo.displayName || msg.userInfo.userName,
-          message: text.trim(),
+          message: trimmedText,
           channelId,
-          timestamp: new Date(),
+          timestamp,
         };
 
-        this.chatQueue.add(event).catch((err: unknown) => 
+        this.chatQueue.add(event).catch((err: unknown) =>
           this.logger.warn('chat queue add error', err)
         );
       });
@@ -118,6 +140,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
             const login = String(channelLogin).toLowerCase();
             this.loginToChannelId.set(login, channelId);
             this.giveawayIdToLogin.set(giveawayId, login);
+            if (data.streamerId) this.channelIdToStreamerId.set(channelId, data.streamerId);
             this.joinChannel(login);
           } else if (event === 'giveaway-ended' && giveawayId) {
             // Не выходим из канала: чат остаётся виден после выбора победителя
@@ -156,9 +179,51 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       await this.chatClient.join(normalizedChannel);
       this.joinedChannels.add(normalizedChannel);
       this.logger.log(`Joined #${normalizedChannel} (${this.joinedChannels.size}/${this.MAX_CHANNELS})`);
+
+      const channelId = this.loginToChannelId.get(normalizedChannel);
+      if (channelId) {
+        this.subscribeToStreamEvents(channelId, normalizedChannel);
+      }
     } catch (error) {
       this.logger.error(`Failed to join #${normalizedChannel}:`, error);
     }
+  }
+
+  private async partChannel(channelLogin: string): Promise<void> {
+    const normalized = channelLogin.toLowerCase();
+    if (!this.joinedChannels.has(normalized)) return;
+    try {
+      await this.chatClient?.part(normalized);
+      this.joinedChannels.delete(normalized);
+      this.loginToChannelId.delete(normalized);
+      this.logger.log(`Parted #${normalized} (streamer went offline)`);
+    } catch (error) {
+      this.logger.error(`Failed to part #${normalized}:`, error);
+    }
+  }
+
+  /**
+   * Подписка на stream.offline / stream.online через EventSub (работает с app token).
+   * Вызывается при каждом joinChannel; идемпотентна — повторная подписка пропускается.
+   */
+  private subscribeToStreamEvents(channelId: string, channelLogin: string): void {
+    if (!this.eventSubListener || this.streamEventSubChannels.has(channelId)) return;
+    this.streamEventSubChannels.add(channelId);
+
+    this.eventSubListener.onStreamOffline(channelId, () => {
+      this.logger.log(`#${channelLogin} went offline — parting IRC channel`);
+      void this.partChannel(channelLogin);
+    });
+
+    this.eventSubListener.onStreamOnline(channelId, () => {
+      this.logger.log(`#${channelLogin} came online`);
+      const hasActiveGiveaway = [...this.giveawayIdToLogin.values()].some(
+        (l) => l === channelLogin.toLowerCase(),
+      );
+      if (hasActiveGiveaway) {
+        void this.joinChannel(channelLogin);
+      }
+    });
   }
 
   private async rejoinActiveChannels(): Promise<void> {
@@ -171,8 +236,9 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       for (const g of active) {
         const login = (g.streamer.twitchUsername || '').toLowerCase();
         if (!login) continue;
-        
+
         this.loginToChannelId.set(login, g.streamer.twitchChannelId);
+        this.channelIdToStreamerId.set(g.streamer.twitchChannelId, g.streamer.id);
         this.giveawayIdToLogin.set(g.id, login);
         await this.joinChannel(login);
       }
@@ -182,10 +248,11 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   }
 
   private cleanup(): void {
-    // Очищаем Maps для предотвращения утечек памяти
     this.loginToChannelId.clear();
+    this.channelIdToStreamerId.clear();
     this.giveawayIdToLogin.clear();
     this.joinedChannels.clear();
+    this.streamEventSubChannels.clear();
   }
 
   /**
@@ -217,18 +284,12 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Подписка на Twitch события для активных розыгрышей
+   * Подписка на Twitch события для активных розыгрышей.
+   * stream.offline/online — работает с app token, подписываемся всегда.
+   * follows/subs/bits — требуют user token, пропускаем при app token.
    */
   private async subscribeToGiveawayEvents(): Promise<void> {
     try {
-      if (this.isAppTokenAuth) {
-        if (!this.eventSubSkippedLogged) {
-          this.logger.warn('EventSub subscriptions skipped: user access token required (app token provided).');
-          this.eventSubSkippedLogged = true;
-        }
-        return;
-      }
-
       const active = await this.prisma.giveaway.findMany({
         where: { status: 'ACTIVE' },
         include: { streamer: true },
@@ -236,23 +297,32 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
       for (const giveaway of active) {
         const channelId = giveaway.streamer.twitchChannelId;
-        
-        // Подписываемся на follows
+        const channelLogin = (giveaway.streamer.twitchUsername || '').toLowerCase();
+
+        // stream.offline / stream.online работают с app token
+        if (channelLogin) {
+          this.subscribeToStreamEvents(channelId, channelLogin);
+        }
+
+        if (this.isAppTokenAuth) {
+          // follows, subs, bits требуют user access token — пропускаем
+          if (!this.eventSubSkippedLogged) {
+            this.logger.warn('EventSub follow/sub/bits subscriptions skipped: user access token required.');
+            this.eventSubSkippedLogged = true;
+          }
+          continue;
+        }
+
         this.eventSubListener?.onChannelFollow(channelId, channelId, (event) => {
           this.logger.log(`New follower: ${event.userDisplayName} -> ${event.broadcasterDisplayName}`);
-          // Здесь можно добавить логику для обработки новых подписчиков
         });
 
-        // Подписываемся на подписки
         this.eventSubListener?.onChannelSubscription(channelId, (event) => {
           this.logger.log(`New subscription: ${event.userDisplayName} (Tier ${event.tier})`);
-          // Здесь можно добавить логику для обработки подписок
         });
 
-        // Подписываемся на bits
         this.eventSubListener?.onChannelCheer(channelId, (event) => {
           this.logger.log(`Bits cheered: ${event.userDisplayName} - ${event.bits} bits`);
-          // Здесь можно добавить логику для обработки bits
         });
       }
     } catch (error) {
