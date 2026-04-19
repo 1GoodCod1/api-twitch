@@ -99,15 +99,6 @@ export class WinnersService {
     username: string,
     timestamp: Date = new Date(),
   ): Promise<boolean> {
-    const winner = await this.prisma.winner.findFirst({
-      where: {
-        giveawayId,
-        twitchUserId,
-        status: WinnerStatus.WON,
-      },
-    });
-    if (!winner) return false;
-
     const trimmed = message.trim();
     if (!trimmed) return false;
 
@@ -120,21 +111,52 @@ export class WinnersService {
       .map((n) => n.toString().padStart(2, '0'))
       .join(':');
     const line = `${timeStr} ${username}: ${trimmed}`;
-    const newResponse = winner.responseMessage ? `${winner.responseMessage}\n${line}` : line;
-    if (newResponse.length > WinnersService.MAX_RESPONSE_MESSAGE_LENGTH) return false;
+    if (line.length > WinnersService.MAX_RESPONSE_MESSAGE_LENGTH) return false;
 
-    await this.prisma.winner.update({
-      where: { id: winner.id },
-      data: { responseMessage: newResponse, respondedAt: new Date() },
-    });
+    // Атомарный read-modify-write в БД (один UPDATE с CONCAT), иначе два запроса могут
+    // прочитать одно и то же responseMessage и последний update теряет строку другого.
+    // CTE с LIMIT 1 повторяет прежний findFirst + update по id (одна строка).
+    const rows = await this.prisma.$queryRaw<
+      Array<{ id: string; giveawayId: string; streamerId: string }>
+    >`
+      WITH picked AS (
+        SELECT "id"
+        FROM "Winner"
+        WHERE "giveawayId" = ${giveawayId}
+          AND "twitchUserId" = ${twitchUserId}
+          AND "status" = ${WinnerStatus.WON}::"WinnerStatus"
+        ORDER BY "wonAt" DESC
+        LIMIT 1
+      )
+      UPDATE "Winner" w
+      SET
+        "responseMessage" = CASE
+          WHEN w."responseMessage" IS NULL OR w."responseMessage" = '' THEN ${line}
+          ELSE w."responseMessage" || E'\n' || ${line}
+        END,
+        "respondedAt" = ${t},
+        "updatedAt" = NOW()
+      FROM picked
+      WHERE w."id" = picked."id"
+        AND (
+          CASE
+            WHEN w."responseMessage" IS NULL OR w."responseMessage" = '' THEN CHAR_LENGTH(${line})
+            ELSE CHAR_LENGTH(w."responseMessage") + 1 + CHAR_LENGTH(${line})
+          END
+        ) <= ${WinnersService.MAX_RESPONSE_MESSAGE_LENGTH}
+      RETURNING w."id", w."giveawayId", w."streamerId"
+    `;
+
+    const row = rows[0];
+    if (!row) return false;
 
     await this.redisService.publish(
       'giveaway:*',
       JSON.stringify({
         event: 'winner-responded',
-        giveawayId: winner.giveawayId,
-        streamerId: winner.streamerId,
-        payload: { winnerId: winner.id },
+        giveawayId: row.giveawayId,
+        streamerId: row.streamerId,
+        payload: { winnerId: row.id },
       }),
     );
     return true;

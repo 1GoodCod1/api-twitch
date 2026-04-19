@@ -15,6 +15,7 @@ on:
       - "docker-compose.yml"
       - "docker-compose.prod.yml"
       - "Dockerfile"
+      - "prisma.config.ts"
       - ".github/workflows/backend-ci.yml"
   pull_request:
     branches: [main, master]
@@ -30,6 +31,7 @@ on:
       - "docker-compose.yml"
       - "docker-compose.prod.yml"
       - "Dockerfile"
+      - "prisma.config.ts"
       - ".github/workflows/backend-ci.yml"
   workflow_dispatch:
 
@@ -37,6 +39,8 @@ jobs:
   node:
     name: Node (build)
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/twitch_giveaway_ci
     steps:
       - uses: actions/checkout@v4
 
