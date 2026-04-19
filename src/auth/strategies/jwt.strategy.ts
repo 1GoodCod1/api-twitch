@@ -1,0 +1,35 @@
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import { ConfigService } from '@nestjs/config';
+import { Request } from 'express';
+import { AuthService } from '../auth.service';
+import { STREAMER_SESSION_COOKIE } from '../constants';
+
+function jwtFromCookieOrHeader(req: Request): string | null {
+  const cookie = req?.cookies?.[STREAMER_SESSION_COOKIE];
+  if (cookie) return cookie;
+  return ExtractJwt.fromAuthHeaderAsBearerToken()(req);
+}
+
+@Injectable()
+export class JwtStrategy extends PassportStrategy(Strategy) {
+  constructor(
+    private configService: ConfigService,
+    private authService: AuthService,
+  ) {
+    super({
+      jwtFromRequest: jwtFromCookieOrHeader,
+      ignoreExpiration: false,
+      secretOrKey: configService.getOrThrow<string>('JWT_SECRET'),
+    });
+  }
+
+  async validate(payload: { sub: string }) {
+    const user = await this.authService.validateJwtPayload(payload);
+    if (!user) {
+      throw new UnauthorizedException();
+    }
+    return user;
+  }
+}

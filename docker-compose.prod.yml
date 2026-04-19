@@ -1,0 +1,77 @@
+# PROD: API + Postgres + Redis (отдельный project/сеть от frontend — см. frontend/docker-compose.prod.yml)
+# Секреты: backend/.env (см. .env.example). Compose подхватывает его сам.
+# Порты: Postgres/Redis не публикуются наружу (только сеть backend). API по умолчанию — 127.0.0.1 на хосте
+# (доступ из интернета через reverse proxy на той же машине). См. API_BIND / API_PORT в .env.
+# Запуск: npm run docker:prod:up:build
+
+name: twitch-backend
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: twitch-backend-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: twitch_giveaway
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    container_name: twitch-backend-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: twitch-backend-api
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/twitch_giveaway?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      TWITCH_API_BASE_URL: https://api.twitch.tv/helix
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    command: sh -c "npx prisma migrate deploy && node dist/main.js"
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  backend:
+    name: twitch_backend_net

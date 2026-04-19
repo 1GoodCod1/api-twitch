@@ -1,0 +1,252 @@
+generator client {
+  provider      = "prisma-client-js"
+  engineType    = "binary"
+  output        = "../node_modules/.prisma/client"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id              String    @id @default(uuid())
+  twitchUserId    String    @unique
+  twitchUsername  String
+  twitchAvatar    String?
+  email           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  streamer        Streamer?
+  participants    Participant[]
+  winners         Winner[]
+  notes           StreamerNote[]
+  chatMessages    ChatMessage[]
+  aiAnalysis      AIAnalysis[]
+
+  @@index([twitchUserId])
+}
+
+enum StreamerRole {
+  STREAMER
+  ADMIN
+}
+
+model Streamer {
+  id                String       @id @default(uuid())
+  userId            String?      @unique
+  twitchChannelId   String       @unique
+  twitchChannelName String
+  twitchUsername    String
+  twitchAvatar      String?
+  email             String?
+  accessToken       String       @db.Text
+  refreshToken      String       @db.Text
+  tokenExpiresAt    DateTime
+  role              StreamerRole @default(STREAMER)
+  isActive          Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  user              User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  giveaways         Giveaway[]
+  winners           Winner[]
+  notes             StreamerNote[]
+  giveawayRules     GiveawayRule[]
+  usedInvites       StreamerInvite[] @relation("StreamerInviteUsedBy")
+
+  @@index([twitchChannelId])
+  @@index([twitchUsername])
+}
+
+/// Разовая ссылка-приглашение для логина стримера. Без неё новый Streamer
+/// не создаётся при OAuth — защита от того, что любой Twitch-пользователь
+/// может создать аккаунт стримера на сервисе.
+model StreamerInvite {
+  id               String    @id @default(uuid())
+  token            String    @unique
+  expiresAt        DateTime
+  usedAt           DateTime?
+  usedByStreamerId String?
+  createdByUserId  String?
+  createdAt        DateTime  @default(now())
+
+  usedByStreamer   Streamer? @relation("StreamerInviteUsedBy", fields: [usedByStreamerId], references: [id], onDelete: SetNull)
+
+  @@index([token])
+  @@index([expiresAt])
+  @@index([usedAt])
+}
+
+model Giveaway {
+  id                String    @id @default(uuid())
+  streamerId        String
+  type              GiveawayType @default(SUB)
+  title             String
+  description       String?
+  duration          Int       // minutes
+  status            GiveawayStatus @default(PENDING)
+  startedAt         DateTime?
+  endedAt           DateTime?
+  winnerSelectedAt  DateTime?
+  settings          Json?     // Additional settings
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  streamer          Streamer  @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+  participants      Participant[]
+  winners           Winner[]
+  rules             GiveawayRule?
+
+  @@index([streamerId, status])
+  @@index([status])
+}
+
+enum GiveawayType {
+  SUB
+  FOLLOW  // оставлен для совместимости БД, в UI не показываем
+  CHAT
+  FM      // First Message — только первое сообщение пользователя считается
+}
+
+enum GiveawayStatus {
+  PENDING
+  ACTIVE
+  ENDED
+  CANCELLED
+}
+
+model GiveawayRule {
+  id                  String    @id @default(uuid())
+  giveawayId          String?   @unique
+  streamerId          String
+  followerDaysMin     Int?      // не показываем в UI (убрали из параметров)
+  accountAgeDaysMin   Int?
+  followWithinDays    Int?      // только фолловеры за последние N дней (новейшие)
+  subOnly             Boolean   @default(false)
+  excludeVip          Boolean   @default(false)
+  excludeMod          Boolean   @default(false)
+  messagesMin         Int?
+  watchtimeMinMinutes Int?      // не показываем в UI (убрали из параметров)
+  customRules         Json?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  giveaway            Giveaway? @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  streamer            Streamer  @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+}
+
+model Participant {
+  id              String    @id @default(uuid())
+  giveawayId      String
+  userId          String
+  twitchUserId    String
+  twitchUsername  String
+  entryMessage    String?
+  entryTimestamp  DateTime  @default(now())
+  isEligible      Boolean   @default(false)
+  rejectionReason String?
+  createdAt       DateTime  @default(now())
+
+  giveaway        Giveaway  @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([giveawayId, userId])
+  @@unique([giveawayId, twitchUserId])
+  @@index([giveawayId, isEligible])
+}
+
+model Winner {
+  id               String    @id @default(uuid())
+  giveawayId       String
+  userId           String
+  streamerId       String
+  twitchUserId     String
+  twitchUsername   String
+  status           WinnerStatus @default(WON)
+  wonAt            DateTime  @default(now())
+  cooldownUntil    DateTime?
+  rerolledAt       DateTime?
+  blockedAt        DateTime?
+  responseTimeout  DateTime?
+  winnerToken      String?   @unique
+  responseMessage  String?   @db.Text
+  respondedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  giveaway        Giveaway  @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  streamer        Streamer  @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+  notes           StreamerNote[]
+  aiAnalysis      AIAnalysis?
+
+  @@index([userId])
+  @@index([streamerId])
+  @@index([status])
+  @@index([cooldownUntil])
+}
+
+enum WinnerStatus {
+  WON
+  REROLLED
+  BLOCKED
+}
+
+model StreamerNote {
+  id          String   @id @default(uuid())
+  streamerId  String
+  winnerId    String
+  userId      String
+  note        String   @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  streamer    Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+  winner      Winner   @relation(fields: [winnerId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([streamerId, winnerId])
+}
+
+model ChatMessage {
+  id          String   @id @default(uuid())
+  userId      String
+  giveawayId  String?
+  twitchUserId String
+  twitchUsername String
+  message     String   @db.Text
+  timestamp   DateTime @default(now())
+  channelId   String
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([twitchUserId, timestamp])
+  @@index([giveawayId, timestamp])
+  @@index([channelId, timestamp])
+}
+
+model AIAnalysis {
+  id              String   @id @default(uuid())
+  userId          String
+  winnerId        String?  @unique
+  trustScore      Int      // 0-100
+  suspiciousFactors Json   // Array of suspicious factors
+  recommendation  AIRecommendation
+  analysisData    Json?    // Raw analysis data
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  winner          Winner?  @relation(fields: [winnerId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([recommendation])
+}
+
+enum AIRecommendation {
+  OK
+  WARN
+  BLOCK
+}

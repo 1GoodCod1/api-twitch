@@ -1,0 +1,184 @@
+import { Injectable } from '@nestjs/common';
+import { Process, Processor } from '@nestjs/bull';
+import { InjectQueue } from '@nestjs/bull';
+import { Queue, Job } from 'bull';
+import { GiveawayRule } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { RulesEngineService } from '../rules-engine/rules-engine.service';
+import { ParticipantRegistrationService } from './participant-registration.service';
+import { PARTICIPANT_VALIDATION_QUEUE } from './constants';
+
+/**
+ * Slow Path сервис для валидации участников с проверкой правил
+ * Обрабатывает участников асинхронно через Bull queue
+ */
+
+export interface ParticipantValidationJob {
+  giveawayId: string;
+  userId: string;
+  twitchUserId: string;
+  twitchUsername: string;
+  message?: string;
+  channelId: string;
+  streamerId: string;
+  accessToken: string;
+  rules: GiveawayRule;
+}
+
+@Processor(PARTICIPANT_VALIDATION_QUEUE)
+@Injectable()
+export class ParticipantValidationService {
+  constructor(
+    private prisma: PrismaService,
+    private rulesEngine: RulesEngineService,
+    private participantRegistration: ParticipantRegistrationService,
+    @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Queue,
+  ) {}
+
+  /**
+   * Добавляет участника в очередь на валидацию (Slow Path)
+   * Сначала регистрируем через bitmap как "provisionally" (не eligible),
+   * затем асинхронно проверяем правила
+   */
+  async queueParticipantValidation(
+    giveawayId: string,
+    userId: string,
+    twitchUserId: string,
+    twitchUsername: string,
+    message: string | undefined,
+    channelId: string,
+    streamerId: string,
+    accessToken: string,
+    rules: GiveawayRule,
+  ): Promise<{ queued: boolean; alreadyParticipated: boolean }> {
+    // Быстрая проверка участия через bitmap
+    const alreadyParticipated = await this.participantRegistration.hasParticipated(
+      giveawayId,
+      twitchUserId,
+    );
+
+    if (alreadyParticipated) {
+      return { queued: false, alreadyParticipated: true };
+    }
+
+    // Регистрируем provisionally (как не eligible, будет обновлено после проверки)
+    const { registered } = await this.participantRegistration.registerParticipantFastPath(
+      giveawayId,
+      userId,
+      twitchUserId,
+      twitchUsername,
+      message,
+      false, // provisionally не eligible
+    );
+
+    if (!registered) {
+      return { queued: false, alreadyParticipated: true };
+    }
+
+    // Добавляем в очередь на асинхронную валидацию
+    await this.validationQueue.add(
+      {
+        giveawayId,
+        userId,
+        twitchUserId,
+        twitchUsername,
+        message,
+        channelId,
+        streamerId,
+        accessToken,
+        rules,
+      },
+      {
+        attempts: 3, // Retry до 3 раз при ошибках API
+        backoff: {
+          type: 'exponential',
+          delay: 2000,
+        },
+        removeOnComplete: true,
+        removeOnFail: false,
+      },
+    );
+
+    return { queued: true, alreadyParticipated: false };
+  }
+
+  /**
+   * Bull worker: обрабатывает валидацию участника.
+   * concurrency=15 — backpressure для 50k+ зрителей: держим нагрузку на Helix под rate limit,
+   * но параллелим достаточно, чтобы не копить очередь в часы пик.
+   */
+  @Process({ concurrency: 15 })
+  async processParticipantValidation(job: Job<ParticipantValidationJob>) {
+    const { giveawayId, userId, twitchUserId, twitchUsername, channelId, accessToken, rules } =
+      job.data;
+
+    try {
+      // Проверяем правила через RulesEngine
+      const evaluation = await this.rulesEngine.evaluateRules(
+        giveawayId,
+        { twitchUserId, twitchUsername },
+        rules,
+        accessToken,
+        channelId,
+      );
+
+      // Обновляем eligibility в БД
+      await this.prisma.participant.update({
+        where: {
+          giveawayId_userId: {
+            giveawayId,
+            userId,
+          },
+        },
+        data: {
+          isEligible: evaluation.eligible,
+          rejectionReason: evaluation.rejectionReason,
+        },
+      });
+
+      // Если eligible, увеличиваем счетчик в Redis
+      if (evaluation.eligible) {
+        const countKey = `giveaway:count:eligible:${giveawayId}`;
+        await this.prisma.$queryRaw`
+          SELECT 1
+        `; // Placeholder для Redis операции через другой сервис
+        // TODO: Вызвать RedisService.incr через dependency injection
+      }
+
+      console.log(
+        `Validated participant ${twitchUsername} for giveaway ${giveawayId}: ${evaluation.eligible ? 'ELIGIBLE' : 'NOT ELIGIBLE'}`,
+      );
+
+      return {
+        success: true,
+        eligible: evaluation.eligible,
+        rejectionReason: evaluation.rejectionReason,
+      };
+    } catch (error) {
+      console.error(`Failed to validate participant ${twitchUsername}:`, error);
+      throw error; // Bull будет retry
+    }
+  }
+
+  /**
+   * Получить статистику очереди валидации
+   */
+  async getQueueStats(): Promise<{
+    waiting: number;
+    active: number;
+    completed: number;
+    failed: number;
+    delayed: number;
+  }> {
+    const counts = await this.validationQueue.getJobCounts();
+    return counts;
+  }
+
+  /**
+   * Очистить завершенные и failed jobs (для maintenance)
+   */
+  async cleanQueue(): Promise<void> {
+    await this.validationQueue.clean(1000, 'completed');
+    await this.validationQueue.clean(1000, 'failed');
+  }
+}
