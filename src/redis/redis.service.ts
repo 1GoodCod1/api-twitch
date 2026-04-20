@@ -1,26 +1,62 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Redis } from 'ioredis';
+import { Redis, type RedisOptions } from 'ioredis';
 import { LuaScriptLoader, getLuaScriptLoader } from './lua-script-loader.js';
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(RedisService.name);
   private client: Redis;
   private subscriber: Redis;
   private publisher: Redis;
   private luaScriptLoader: LuaScriptLoader;
 
   constructor(private configService: ConfigService) {
-    const redisConfig = {
-      host: this.configService.get<string>('REDIS_HOST') || 'localhost',
-      port: this.configService.get<number>('REDIS_PORT') || 6379,
-      password: this.configService.get<string>('REDIS_PASSWORD') || undefined,
-    };
+    const redisConfig = this.buildRedisOptions();
 
     this.client = new Redis(redisConfig);
     this.subscriber = new Redis(redisConfig);
     this.publisher = new Redis(redisConfig);
     this.luaScriptLoader = getLuaScriptLoader();
+  }
+
+  /**
+   * Собирает конфигурацию ioredis: standalone или Sentinel (HA).
+   *
+   * Sentinel режим включается через env `REDIS_SENTINELS="host1:26379,host2:26379,host3:26379"`.
+   * При failover ioredis сам переключается на новый master — никаких ручных действий.
+   * Если переменная не задана — работает в standalone режиме (текущее поведение).
+   */
+  private buildRedisOptions(): RedisOptions {
+    const sentinelsEnv = this.configService.get<string>('REDIS_SENTINELS');
+    const password = this.configService.get<string>('REDIS_PASSWORD') || undefined;
+
+    if (sentinelsEnv && sentinelsEnv.trim()) {
+      const sentinels = sentinelsEnv
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((hp) => {
+          const [host, port] = hp.split(':');
+          return { host, port: parseInt(port || '26379', 10) };
+        });
+      const masterName = this.configService.get<string>('REDIS_SENTINEL_MASTER') || 'mymaster';
+      this.logger.log(
+        `Redis Sentinel mode: master=${masterName}, sentinels=${sentinels.length}`,
+      );
+      return {
+        sentinels,
+        name: masterName,
+        password,
+        sentinelPassword: this.configService.get<string>('REDIS_SENTINEL_PASSWORD') || password,
+      };
+    }
+
+    return {
+      host: this.configService.get<string>('REDIS_HOST') || 'localhost',
+      port: this.configService.get<number>('REDIS_PORT') || 6379,
+      password,
+    };
   }
 
   async onModuleInit() {
@@ -95,6 +131,24 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.scard(key);
   }
 
+  /**
+   * Возвращает случайный элемент из SET (O(1)).
+   * Для выбора победителя: пул 100k+ участников → SRANDMEMBER быстрее чем
+   * ORDER BY random() в Postgres (который даёт O(N) seq scan).
+   */
+  async srandmember(key: string): Promise<string | null> {
+    return this.client.srandmember(key);
+  }
+
+  /**
+   * Возвращает N случайных элементов из SET (с дубликатами при отрицательном count).
+   * Используем положительный count — уникальные элементы, для batch-выбора.
+   */
+  async srandmemberCount(key: string, count: number): Promise<string[]> {
+    const result = await this.client.srandmember(key, count);
+    return Array.isArray(result) ? result : result ? [result] : [];
+  }
+
   async incr(key: string): Promise<number> {
     return this.client.incr(key);
   }
@@ -125,7 +179,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
           try {
             cb(msg);
           } catch (err) {
-            console.error(`Redis subscribe callback error [${ch}]:`, err);
+            this.logger.error(
+              `Redis subscribe callback error [${ch}]: ${err instanceof Error ? err.message : String(err)}`,
+              err instanceof Error ? err.stack : undefined,
+            );
           }
         });
       }

@@ -9,13 +9,16 @@ import {
   OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { createAdapter } from '@socket.io/redis-adapter';
+import type { Redis } from 'ioredis';
 import { RedisService } from '../redis/redis.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../auth/auth.service.js';
 import { STREAMER_SESSION_COOKIE } from '../auth/constants.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ParticipantsService } from '../participants/participants.service.js';
-import { Logger, OnModuleInit } from '@nestjs/common';
+import { GIVEAWAY_REDIS_CHANNELS } from '../twitch-chat/giveaway-redis.constants.js';
+import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { Giveaway, Winner } from '@prisma/client';
 import type {
   ParticipantJoinedPayload,
@@ -33,7 +36,9 @@ const PARTICIPANT_BATCH_MAX = 50; // Максимум 50 участников в
   },
   namespace: '/giveaways',
 })
-export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, OnModuleInit {
+export class WebsocketGateway
+  implements OnGatewayConnection, OnGatewayDisconnect, OnGatewayInit, OnModuleInit, OnModuleDestroy
+{
   @WebSocketServer()
   server!: Server;
 
@@ -47,6 +52,10 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   private giveawayWildcardCallback?: (message: string) => void;
   private giveawayEventsCallback?: (message: string) => void;
 
+  /** Клиенты Redis для Socket.IO adapter (горизонтальное масштабирование). Отдельные от giveaway pub/sub. */
+  private adapterPubClient?: Redis;
+  private adapterSubClient?: Redis;
+
   constructor(
     private redisService: RedisService,
     private jwtService: JwtService,
@@ -55,7 +64,19 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     private participantsService: ParticipantsService,
   ) {}
 
-  afterInit(server: Server) {
+  async afterInit(server: Server) {
+    // Подключаем Redis adapter для горизонтального масштабирования Socket.IO.
+    // Благодаря этому несколько инстансов API могут обмениваться событиями
+    // между WebSocket комнатами через Redis pub/sub.
+    try {
+      this.adapterPubClient = this.redisService.getPublisher().duplicate();
+      this.adapterSubClient = this.redisService.getPublisher().duplicate();
+      server.adapter(createAdapter(this.adapterPubClient, this.adapterSubClient));
+      this.logger.log('Socket.IO Redis adapter attached (horizontal scaling enabled)');
+    } catch (err) {
+      this.logger.error('Failed to attach Socket.IO Redis adapter', err as Error);
+    }
+
     this.logger.log('WebSocket Gateway initialized');
     // Запускаем таймер для батчинга
     this.participantBatchTimer = setInterval(
@@ -72,16 +93,28 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     this.flushParticipantJoinedBuffer();
     
     if (this.giveawayWildcardCallback) {
-      await this.redisService.unsubscribe('giveaway:*', this.giveawayWildcardCallback);
+      await this.redisService.unsubscribe(GIVEAWAY_REDIS_CHANNELS.wildcard, this.giveawayWildcardCallback);
       this.giveawayWildcardCallback = undefined;
     }
     if (this.giveawayEventsCallback) {
-      await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
+      await this.redisService.unsubscribe(GIVEAWAY_REDIS_CHANNELS.events, this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
     }
     
     // Очищаем буфер
     this.participantJoinedBuffer.clear();
+
+    // Закрываем соединения Redis adapter
+    const adapterClients = [this.adapterPubClient, this.adapterSubClient].filter(
+      (c): c is Redis => !!c,
+    );
+    await Promise.all(
+      adapterClients.map((c) =>
+        c.quit().catch((err) => this.logger.warn(`Redis adapter quit error: ${err}`)),
+      ),
+    );
+    this.adapterPubClient = undefined;
+    this.adapterSubClient = undefined;
   }
 
   private getTokenFromHandshake(client: Socket): string | undefined {
@@ -212,24 +245,33 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     });
     const giveawayIds = activeGiveaways.map((g) => g.id);
 
-    for (const gid of giveawayIds) {
-      const count = await this.participantsService.getOrInitEligibleCount(gid);
-      client.emit('participant-count', { giveawayId: gid, count });
-    }
+    await Promise.all(
+      giveawayIds.map(async (gid) => {
+        const count = await this.participantsService.getOrInitEligibleCount(gid);
+        client.emit('participant-count', { giveawayId: gid, count });
+      }),
+    );
 
     const TAKE_PER_GIVEAWAY = 50;
-    const allRows: { giveawayId: string; userId: string; twitchUsername: string; message: string; timestamp: Date }[] = [];
-    for (const gid of giveawayIds) {
-      const rows = await this.prisma.chatMessage.findMany({
-        where: { giveawayId: gid },
-        orderBy: { timestamp: 'desc' },
-        take: TAKE_PER_GIVEAWAY,
-        select: { userId: true, twitchUsername: true, message: true, timestamp: true },
-      });
-      for (const r of rows) {
-        allRows.push({ ...r, giveawayId: gid });
-      }
-    }
+    const rowChunks = await Promise.all(
+      giveawayIds.map((gid) =>
+        this.prisma.chatMessage
+          .findMany({
+            where: { giveawayId: gid },
+            orderBy: { timestamp: 'desc' },
+            take: TAKE_PER_GIVEAWAY,
+            select: { userId: true, twitchUsername: true, message: true, timestamp: true },
+          })
+          .then((rows) => rows.map((r) => ({ ...r, giveawayId: gid }))),
+      ),
+    );
+    const allRows: {
+      giveawayId: string;
+      userId: string;
+      twitchUsername: string;
+      message: string;
+      timestamp: Date;
+    }[] = rowChunks.flat();
     allRows.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
     // Дедупликация: одно и то же сообщение в БД есть по разу на каждый розыгрыш — в едином чате показываем один раз.
@@ -253,14 +295,16 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
     const userIds = [...new Set(uniqueMessages.map((u) => u.row.userId))];
     const participantsByGiveaway = new Map<string, Map<string, boolean>>();
     for (const gid of giveawayIds) {
-      const parts =
-        userIds.length > 0
-          ? await this.prisma.participant.findMany({
-              where: { giveawayId: gid, userId: { in: userIds } },
-              select: { userId: true, isEligible: true },
-            })
-          : [];
-      participantsByGiveaway.set(gid, new Map(parts.map((p) => [p.userId, p.isEligible])));
+      participantsByGiveaway.set(gid, new Map());
+    }
+    if (userIds.length > 0 && giveawayIds.length > 0) {
+      const parts = await this.prisma.participant.findMany({
+        where: { giveawayId: { in: giveawayIds }, userId: { in: userIds } },
+        select: { giveawayId: true, userId: true, isEligible: true },
+      });
+      for (const p of parts) {
+        participantsByGiveaway.get(p.giveawayId)?.set(p.userId, p.isEligible);
+      }
     }
     client.emit('chat-history', {
       messages: uniqueMessages.map(({ row, giveawayIds: gids }) => {
@@ -416,8 +460,8 @@ export class WebsocketGateway implements OnGatewayConnection, OnGatewayDisconnec
   async setupRedisSubscriptions() {
     this.giveawayWildcardCallback = (message: string) => this.handleRedisMessage(message);
     this.giveawayEventsCallback = (message: string) => this.handleRedisMessage(message);
-    await this.redisService.subscribe('giveaway:*', this.giveawayWildcardCallback);
-    await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
+    await this.redisService.subscribe(GIVEAWAY_REDIS_CHANNELS.wildcard, this.giveawayWildcardCallback);
+    await this.redisService.subscribe(GIVEAWAY_REDIS_CHANNELS.events, this.giveawayEventsCallback);
   }
 
   async onModuleInit() {

@@ -96,7 +96,9 @@ export class RulesEngineService {
       }
       if (participantData.followerDays == null || participantData.followerDays < 0) {
         eligible = false;
-        rejectionReasons.push('Участвуют только подписчики канала');
+        rejectionReasons.push(
+          'Для участия необходимо отслеживать канал (follow); отслеживание не найдено.',
+        );
       } else if (participantData.followerDays > rules.followWithinDays) {
         eligible = false;
         rejectionReasons.push(

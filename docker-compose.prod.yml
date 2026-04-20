@@ -1,7 +1,16 @@
-# PROD: API + Postgres + Redis (отдельный project/сеть от frontend — см. frontend/docker-compose.prod.yml)
+# PROD: API + Postgres + PgBouncer + Redis (отдельный project/сеть от frontend — см. frontend/docker-compose.prod.yml)
 # Секреты: backend/.env (см. .env.example). Compose подхватывает его сам.
-# Порты: Postgres/Redis не публикуются наружу (только сеть backend). API по умолчанию — 127.0.0.1 на хосте
-# (доступ из интернета через reverse proxy на той же машине). См. API_BIND / API_PORT в .env.
+#
+# Порты (все по умолчанию — 127.0.0.1, из интернета закрыты):
+#   API           ${API_BIND:-127.0.0.1}:${API_PORT:-3000}         → внешний доступ через reverse proxy
+#   PgBouncer     ${PGBOUNCER_BIND:-127.0.0.1}:${PGBOUNCER_PORT:-6432} → psql-отладка с хоста / SSH tunnel
+#   Redis         ${REDIS_BIND:-127.0.0.1}:${REDIS_EXPOSE_PORT:-6379}  → redis-cli с хоста / SSH tunnel
+#   Postgres      НЕ публикуется — доступ только через PgBouncer (замкнутый путь в backend network)
+#
+# Безопасность: чтобы открыть сервис наружу — переопределите {SERVICE}_BIND=0.0.0.0 в .env,
+# но лучше оставить 127.0.0.1 и ходить через SSH tunnel:
+#   ssh -L 6379:127.0.0.1:6379 user@prod-host
+#
 # Запуск: npm run docker:prod:up:build
 
 name: twitch-backend
@@ -24,15 +33,69 @@ services:
       retries: 5
     networks:
       - backend
+    # Postgres НЕ публикуем: API ходит через PgBouncer, админский доступ — через
+    # порт PgBouncer'а (6432). Если очень нужен прямой psql — раскомментируйте
+    # и выставите POSTGRES_BIND=127.0.0.1 в .env.
+    # ports:
+    #   - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+
+  # PgBouncer: transaction pooling для PostgreSQL.
+  # При 3-5 параллельных ивентах по 100k+ зрителей без пулера PG захлёбывается от
+  # connection churn (Prisma открывает соединение под каждый запрос). Transaction
+  # mode даёт ~25 реальных PG-соединений на ~1000 client-соединений.
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: twitch-backend-pgbouncer
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # 6432 — стандартный порт PgBouncer'а. Биндим только на 127.0.0.1, наружу не светим.
+    ports:
+      - "${PGBOUNCER_BIND:-127.0.0.1}:${PGBOUNCER_PORT:-6432}:5432"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      DB_NAME: twitch_giveaway
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 2000
+      DEFAULT_POOL_SIZE: 25
+      AUTH_TYPE: scram-sha-256
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
 
   redis:
     image: redis:7-alpine
     container_name: twitch-backend-redis
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # requirepass включается только если REDIS_PASSWORD задан в .env.
+    # Без пароля bind на 127.0.0.1 — это ОК (локально), но если REDIS_BIND=0.0.0.0 —
+    # обязательно выставите пароль.
+    command: >
+      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then
+        exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD";
+      else
+        exec redis-server --appendonly yes;
+      fi'
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    ports:
+      - "${REDIS_BIND:-127.0.0.1}:${REDIS_EXPOSE_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ${REDIS_PASSWORD:+-a $$REDIS_PASSWORD} ping"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -55,18 +118,26 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/twitch_giveaway?schema=public
+      # Runtime подключается через PgBouncer (transaction pool). pgbouncer=true
+      # отключает prepared statements, которые несовместимы с transaction mode.
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@pgbouncer:5432/twitch_giveaway?schema=public&pgbouncer=true&connection_limit=1
+      # Миграции идут напрямую в Postgres (PgBouncer transaction mode ломает DDL транзакции).
+      DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/twitch_giveaway?schema=public
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       TWITCH_API_BASE_URL: https://api.twitch.tv/helix
     depends_on:
       postgres:
+        condition: service_healthy
+      pgbouncer:
         condition: service_healthy
       redis:
         condition: service_healthy
     networks:
       - backend
-    command: sh -c "npx prisma migrate deploy && node dist/main.js"
+    # Миграции с DIRECT_URL (обход PgBouncer), рантайм — через пул.
+    command: sh -c "DATABASE_URL=$$DIRECT_URL npx prisma migrate deploy && node dist/main.js"
 
 volumes:
   postgres_data:

@@ -1,0 +1,220 @@
+# Redis Sentinel HA: master + 2 replica + 3 Sentinel
+#
+# Применяется поверх docker-compose.prod.yml для продакшна где нужна отказоустойчивость
+# Redis. Без этого файла prod работает со standalone Redis (см. docker-compose.prod.yml).
+#
+# Запуск:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.redis-ha.yml up -d
+#
+# После failover'а ioredis автоматически переключается на нового master.
+# В api добавить env:
+#   REDIS_SENTINELS=sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
+#   REDIS_SENTINEL_MASTER=mymaster
+# REDIS_HOST/REDIS_PORT игнорируются в Sentinel режиме (RedisService определяет режим автоматически).
+#
+# Порты (все 127.0.0.1 по умолчанию, наружу не светим):
+#   Redis master    ${REDIS_BIND:-127.0.0.1}:${REDIS_EXPOSE_PORT:-6379}   (унаследован из prod-compose)
+#   Sentinel-1      ${SENTINEL_BIND:-127.0.0.1}:${SENTINEL_PORT:-26379}  → `redis-cli -p 26379 sentinel master mymaster`
+#   Replicas + sentinel-2/3 — только внутри backend-сети (доступ через sentinel-1)
+#
+# ВАЖНО: quorum=2 означает что для инициации failover нужно согласие 2 из 3 Sentinel.
+# Не ставьте меньше 3 Sentinel — иначе split-brain при сетевом разделении.
+
+name: twitch-backend
+
+services:
+  # Заменяет одиночный redis из prod-compose. Master принимает записи.
+  # Порты и сеть наследуются из prod-compose (127.0.0.1 bind для localhost-доступа).
+  redis:
+    image: redis:7-alpine
+    container_name: twitch-backend-redis-master
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # Master обязан иметь пароль — без него replicas и Sentinel'ы не смогут авторизоваться.
+    # Если REDIS_PASSWORD не задан в .env — compose упадёт на проверке, это фича.
+    command: >
+      redis-server
+      --appendonly yes
+      --replica-announce-ip redis
+      --requirepass $${REDIS_PASSWORD:?REDIS_PASSWORD is required for HA mode}
+      --masterauth $${REDIS_PASSWORD}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required for HA mode}
+    ports:
+      - "${REDIS_BIND:-127.0.0.1}:${REDIS_EXPOSE_PORT:-6379}:6379"
+    volumes:
+      - redis_master_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - backend
+
+  redis-replica-1:
+    image: redis:7-alpine
+    container_name: twitch-backend-redis-replica-1
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: >
+      redis-server
+      --appendonly yes
+      --replicaof redis 6379
+      --replica-announce-ip redis-replica-1
+      --requirepass $${REDIS_PASSWORD}
+      --masterauth $${REDIS_PASSWORD}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    # Реплики наружу не выставляем: при failover'е любая из них может стать master,
+    # приложение ходит через Sentinel и сам разрулит.
+    volumes:
+      - redis_replica_1_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+
+  redis-replica-2:
+    image: redis:7-alpine
+    container_name: twitch-backend-redis-replica-2
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: >
+      redis-server
+      --appendonly yes
+      --replicaof redis 6379
+      --replica-announce-ip redis-replica-2
+      --requirepass $${REDIS_PASSWORD}
+      --masterauth $${REDIS_PASSWORD}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    volumes:
+      - redis_replica_2_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+
+  # 3 Sentinel-а — минимум для корректного failover (quorum = 2).
+  # Конфиг генерится на старте из env, т.к. Sentinel перезаписывает свой файл.
+  sentinel-1:
+    image: redis:7-alpine
+    container_name: twitch-backend-sentinel-1
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: /bin/sh
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    # Единственный sentinel, выставленный на localhost — для admin-команд с хоста:
+    # `redis-cli -p 26379 sentinel master mymaster`, `sentinel failover mymaster`, etc.
+    ports:
+      - "${SENTINEL_BIND:-127.0.0.1}:${SENTINEL_PORT:-26379}:26379"
+    command: >
+      -c '
+      set -e;
+      cat > /etc/redis/sentinel.conf <<EOF
+      port 26379
+      sentinel monitor mymaster redis 6379 2
+      sentinel down-after-milliseconds mymaster 5000
+      sentinel failover-timeout mymaster 10000
+      sentinel parallel-syncs mymaster 1
+      sentinel auth-pass mymaster '"$$REDIS_PASSWORD"'
+      sentinel resolve-hostnames yes
+      sentinel announce-hostnames yes
+      EOF
+      exec redis-sentinel /etc/redis/sentinel.conf
+      '
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+
+  sentinel-2:
+    image: redis:7-alpine
+    container_name: twitch-backend-sentinel-2
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: /bin/sh
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    command: >
+      -c '
+      set -e;
+      cat > /etc/redis/sentinel.conf <<EOF
+      port 26379
+      sentinel monitor mymaster redis 6379 2
+      sentinel down-after-milliseconds mymaster 5000
+      sentinel failover-timeout mymaster 10000
+      sentinel parallel-syncs mymaster 1
+      sentinel auth-pass mymaster '"$$REDIS_PASSWORD"'
+      sentinel resolve-hostnames yes
+      sentinel announce-hostnames yes
+      EOF
+      exec redis-sentinel /etc/redis/sentinel.conf
+      '
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+
+  sentinel-3:
+    image: redis:7-alpine
+    container_name: twitch-backend-sentinel-3
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: /bin/sh
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    command: >
+      -c '
+      set -e;
+      cat > /etc/redis/sentinel.conf <<EOF
+      port 26379
+      sentinel monitor mymaster redis 6379 2
+      sentinel down-after-milliseconds mymaster 5000
+      sentinel failover-timeout mymaster 10000
+      sentinel parallel-syncs mymaster 1
+      sentinel auth-pass mymaster '"$$REDIS_PASSWORD"'
+      sentinel resolve-hostnames yes
+      sentinel announce-hostnames yes
+      EOF
+      exec redis-sentinel /etc/redis/sentinel.conf
+      '
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+
+  # Переопределяем api — он теперь подключается через Sentinel, а не напрямую.
+  api:
+    environment:
+      REDIS_SENTINELS: sentinel-1:26379,sentinel-2:26379,sentinel-3:26379
+      REDIS_SENTINEL_MASTER: mymaster
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      sentinel-1:
+        condition: service_started
+      sentinel-2:
+        condition: service_started
+      sentinel-3:
+        condition: service_started
+
+volumes:
+  redis_master_data:
+  redis_replica_1_data:
+  redis_replica_2_data:

@@ -3,6 +3,10 @@ import { BullModule } from '@nestjs/bull';
 import { TwitchChatService } from './twitch-chat.service.js';
 import { TwitchChatController } from './twitch-chat.controller.js';
 import { TwitchIrcService } from './twitch-irc.service.js';
+import { GiveawayChatRuntimeService } from './giveaway-chat-runtime.service.js';
+import { ChatMessageArchiveService } from './chat-message-archive.service.js';
+import { TwitchChatGiveawayRedisListenerService } from './twitch-chat-giveaway-redis-listener.service.js';
+import { TwitchChatMessageProcessorService } from './twitch-chat-message-processor.service.js';
 import { CHAT_MESSAGES_QUEUE } from './constants.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { RedisModule } from '../redis/redis.module.js';
@@ -24,7 +28,14 @@ import { WinnersModule } from '../winners/winners.module.js';
     WinnersModule,
   ],
   controllers: [TwitchChatController],
-  providers: [TwitchChatService, TwitchIrcService],
+  providers: [
+    GiveawayChatRuntimeService,
+    ChatMessageArchiveService,
+    TwitchChatGiveawayRedisListenerService,
+    TwitchChatMessageProcessorService,
+    TwitchChatService,
+    TwitchIrcService,
+  ],
   exports: [TwitchChatService],
 })
 export class TwitchChatModule {}

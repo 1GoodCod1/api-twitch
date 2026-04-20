@@ -2,7 +2,12 @@ import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/commo
 import { PrismaService } from '../prisma/prisma.service.js';
 import { GiveawayStatus } from '@prisma/client';
 
-const EXPIRED_CHECK_INTERVAL_MS = 30 * 1000;
+/**
+ * Уменьшенный интервал recovery-проверки: после рестарта или пропуска
+ * таймера через setTimeout истёкшие розыгрыши обрабатываются в пределах 5с,
+ * а не 30с. Для реального ивента это разница между "почти мгновенно" и "заметно".
+ */
+const EXPIRED_CHECK_INTERVAL_MS = 5 * 1000;
 
 /**
  * Единственная ответственность: хранение и запуск таймеров авто-завершения розыгрышей
@@ -21,12 +26,48 @@ export class GiveawayTimerManager implements OnModuleInit, OnModuleDestroy {
     this.onExpired = callback;
   }
 
-  onModuleInit(): void {
+  async onModuleInit(): Promise<void> {
+    // Восстанавливаем in-memory таймеры для активных розыгрышей, у которых
+    // endedAt ещё в будущем. Без этого после рестарта setTimeout'ы терялись
+    // и ждали срабатывания 5-секундного recovery цикла.
+    await this.rehydrateTimers();
+
     this.expiredCheckInterval = setInterval(
       () => this.checkExpiredGiveaways(),
       EXPIRED_CHECK_INTERVAL_MS,
     );
-    this.logger.log('Giveaway timer manager started (expired check every 30s)');
+    this.logger.log('Giveaway timer manager started (expired check every 5s)');
+  }
+
+  /**
+   * Перезапускает setTimeout для всех активных розыгрышей с будущим endedAt.
+   * Вызывается на старте приложения.
+   */
+  private async rehydrateTimers(): Promise<void> {
+    if (!this.onExpired) {
+      // Колбэк ещё не установлен модулем giveaways — пропустим.
+      // В текущей кодовой базе setOnExpiredCallback вызывается до bootstrap.listen.
+      // Но если вдруг нет — recovery interval подхватит их.
+      return;
+    }
+    const now = new Date();
+    const pending = await this.prisma.giveaway.findMany({
+      where: {
+        status: GiveawayStatus.ACTIVE,
+        endedAt: { not: null, gt: now },
+      },
+      select: { id: true, streamerId: true, endedAt: true },
+    });
+
+    const onExpired = this.onExpired;
+    for (const g of pending) {
+      if (!g.endedAt) continue;
+      this.scheduleEnd(g.id, g.streamerId, g.endedAt, () => onExpired(g.id, g.streamerId));
+    }
+
+    if (pending.length > 0) {
+      this.logger.log(`Rehydrated ${pending.length} giveaway timer(s) after startup`);
+    }
   }
 
   onModuleDestroy(): void {
