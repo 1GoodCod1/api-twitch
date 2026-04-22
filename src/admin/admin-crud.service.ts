@@ -29,6 +29,9 @@ export interface AdminListQueryOptions {
   take?: number;
 }
 
+/** Максимальный размер страницы react-admin — защита от DoS через range=[0, 1e6]. */
+export const ADMIN_MAX_PAGE_SIZE = 200;
+
 /**
  * Универсальный CRUD по разрешённым моделям Prisma (без знания формата react-admin).
  */
@@ -62,6 +65,40 @@ export class AdminCrudService {
     streamers: ['accessToken', 'refreshToken', 'role', 'tokenExpiresAt', 'userId'],
     users: ['passwordHash', 'role'],
   };
+
+  /**
+   * Разрешённые поля для сортировки по ресурсу.
+   * Всё, что не в списке, отбрасывается, чтобы не пробрасывать произвольные
+   * поля/relation в Prisma orderBy (DoS + утечка через порядок).
+   */
+  private readonly allowedSortFields: Record<string, readonly string[]> = {
+    users: ['id', 'twitchUserId', 'twitchUsername', 'email', 'createdAt', 'updatedAt'],
+    streamers: ['id', 'twitchChannelName', 'twitchUsername', 'role', 'isActive', 'createdAt', 'updatedAt'],
+    giveaways: ['id', 'streamerId', 'type', 'title', 'status', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'],
+    giveawayRules: ['id', 'streamerId', 'giveawayId', 'createdAt', 'updatedAt'],
+    participants: ['id', 'giveawayId', 'userId', 'twitchUsername', 'entryWeight', 'isEligible', 'entryTimestamp', 'createdAt'],
+    winners: ['id', 'giveawayId', 'userId', 'streamerId', 'twitchUsername', 'status', 'wonAt', 'createdAt', 'updatedAt'],
+    streamerNotes: ['id', 'streamerId', 'winnerId', 'userId', 'createdAt', 'updatedAt'],
+    chatMessages: ['id', 'userId', 'giveawayId', 'twitchUsername', 'channelId', 'timestamp'],
+    aiAnalysis: ['id', 'userId', 'winnerId', 'trustScore', 'recommendation', 'createdAt', 'updatedAt'],
+  };
+
+  private buildOrderBy(
+    resource: string,
+    sort: string | undefined,
+    order: 'ASC' | 'DESC' | undefined,
+  ): Record<string, 'asc' | 'desc'> | undefined {
+    if (!sort) return undefined;
+    const allowed = this.allowedSortFields[resource];
+    if (!allowed || !allowed.includes(sort)) return undefined;
+    return { [sort]: order?.toLowerCase() === 'desc' ? 'desc' : 'asc' };
+  }
+
+  private clampTake(take: number | undefined): number | undefined {
+    if (take === undefined) return undefined;
+    if (!Number.isFinite(take) || take <= 0) return undefined;
+    return Math.min(Math.floor(take), ADMIN_MAX_PAGE_SIZE);
+  }
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -123,16 +160,14 @@ export class AdminCrudService {
     const model = this.getModel(resource);
 
     const where = this.buildWhereClause(filters);
-    const orderBy = options.sort
-      ? { [options.sort]: options.order?.toLowerCase() || 'asc' }
-      : undefined;
+    const orderBy = this.buildOrderBy(resource, options.sort, options.order);
 
     const [data, total] = await Promise.all([
       model.findMany({
         where,
         orderBy,
         skip: options.skip,
-        take: options.take,
+        take: this.clampTake(options.take),
       }),
       model.count({ where }),
     ]);
@@ -230,16 +265,14 @@ export class AdminCrudService {
       [targetField]: targetId,
     };
 
-    const orderBy = options.sort
-      ? { [options.sort]: options.order?.toLowerCase() || 'asc' }
-      : undefined;
+    const orderBy = this.buildOrderBy(resource, options.sort, options.order);
 
     const [data, total] = await Promise.all([
       model.findMany({
         where,
         orderBy,
         skip: options.skip,
-        take: options.take,
+        take: this.clampTake(options.take),
       }),
       model.count({ where }),
     ]);

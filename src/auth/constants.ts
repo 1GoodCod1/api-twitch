@@ -1,7 +1,7 @@
 export const STREAMER_SESSION_COOKIE = 'streamer_session';
 
-/** По умолчанию 7 дней (используется если JWT_EXPIRES_IN не задан или не распарсен) */
-export const DEFAULT_SESSION_MAX_AGE_SEC = 7 * 24 * 60 * 60;
+/** По умолчанию 1 день (используется если JWT_EXPIRES_IN не задан или не распарсен). */
+export const DEFAULT_SESSION_MAX_AGE_SEC = 24 * 60 * 60;
 
 /**
  * Парсит JWT_EXPIRES_IN (например "7d", "24h", "1d") в секунды.

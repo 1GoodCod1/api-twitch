@@ -8,6 +8,10 @@ import { ChannelPointsRedemptionService } from './channel-points-redemption.serv
 import type { ChannelPointsRedemptionEventV1 } from './channel-points.types.js';
 
 const EVENT_SUB_POINTS_TYPE = 'channel.channel_points_custom_reward_redemption.add';
+/** Twitch рекомендует отклонять сообщения старше 10 минут. */
+const EVENT_SUB_MAX_AGE_MS = 10 * 60 * 1000;
+/** TTL для дедупа messageId — чуть больше окна свежести. */
+const EVENT_SUB_DEDUPE_TTL_SEC = 15 * 60;
 
 interface HelixSubRow {
   type?: string;
@@ -48,6 +52,11 @@ export class ChannelPointsEventSubService {
     if (!secret || !messageId || !messageTimestamp || !signatureHeader?.startsWith('sha256=')) {
       return false;
     }
+    const ts = Date.parse(messageTimestamp);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > EVENT_SUB_MAX_AGE_MS) {
+      this.logger.warn(`EventSub: stale or invalid timestamp ${messageTimestamp} (messageId=${messageId})`);
+      return false;
+    }
     const expectedHex = signatureHeader.slice(7);
     const hmac = createHmac('sha256', secret);
     hmac.update(messageId);
@@ -64,7 +73,7 @@ export class ChannelPointsEventSubService {
     return timingSafeEqual(digest, expected);
   }
 
-  handleWebhook(
+  async handleWebhook(
     messageType: string | undefined,
     body: Record<string, unknown>,
     rawBody: Buffer,
@@ -73,9 +82,21 @@ export class ChannelPointsEventSubService {
       messageTimestamp?: string;
       messageSignature?: string;
     },
-  ): { status: number; body: string | Record<string, unknown> } {
+  ): Promise<{ status: number; body: string | Record<string, unknown> }> {
     if (!this.verifySignature(headers.messageId, headers.messageTimestamp, rawBody, headers.messageSignature)) {
       return { status: 403, body: 'invalid signature' };
+    }
+
+    // Дедуп по messageId — защита от replay валидных (ещё свежих) сообщений.
+    if (headers.messageId) {
+      const dedupeKey = `eventsub:msg:${headers.messageId}`;
+      const ok = await this.redisService
+        .getClient()
+        .set(dedupeKey, '1', 'EX', EVENT_SUB_DEDUPE_TTL_SEC, 'NX');
+      if (ok !== 'OK') {
+        this.logger.warn(`EventSub: duplicate messageId ${headers.messageId}`);
+        return { status: 200, body: '' };
+      }
     }
 
     if (messageType === 'webhook_callback_verification') {

@@ -78,15 +78,18 @@ export class GiveawayChatRuntimeService {
     this.giveawayCache.delete(giveawayId);
   }
 
-  noteWinnerAwaitingChatResponse(giveawayId: string, twitchUserId: string): void {
-    if (!this.pendingWinnersByGiveaway.has(giveawayId)) {
-      this.pendingWinnersByGiveaway.set(giveawayId, new Set());
+  /**
+   * Кто сейчас должен отвечать в чате для этого розыгрыша (обычно один WON-победитель).
+   * При winner-selected полностью заменяем набор — после реролла старый id не держим (меньше лишних вызовов БД).
+   * Не снимаем id после первой строки ответа: все последующие сообщения того же победителя дописываются в responseMessage.
+   */
+  setAwaitingChatWinners(giveawayId: string, twitchUserIds: readonly string[]): void {
+    const s = new Set(twitchUserIds.filter(Boolean));
+    if (s.size === 0) {
+      this.pendingWinnersByGiveaway.delete(giveawayId);
+    } else {
+      this.pendingWinnersByGiveaway.set(giveawayId, s);
     }
-    this.pendingWinnersByGiveaway.get(giveawayId)!.add(twitchUserId);
-  }
-
-  forgetWinnerAwaitingChatResponse(giveawayId: string, twitchUserId: string): void {
-    this.pendingWinnersByGiveaway.get(giveawayId)?.delete(twitchUserId);
   }
 
   clearPendingWinnersForGiveaway(giveawayId: string): void {

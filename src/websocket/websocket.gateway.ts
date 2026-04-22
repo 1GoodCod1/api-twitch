@@ -29,9 +29,24 @@ import type {
 const PARTICIPANT_BATCH_INTERVAL_MS = 500; // 500ms батчинг
 const PARTICIPANT_BATCH_MAX = 50; // Максимум 50 участников в одном батче
 
+function resolveWsCorsOrigin(): string | string[] {
+  const raw = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || '').trim();
+  const origins = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (origins.length > 0) return origins.length === 1 ? origins[0] : origins;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'WebsocketGateway: FRONTEND_URL/CORS_ORIGINS обязательно в production (отказ от permissive CORS)',
+    );
+  }
+  return 'http://localhost:3001';
+}
+
 @WebSocketGateway({
   cors: {
-    origin: process.env.FRONTEND_URL || 'http://localhost:3001',
+    origin: resolveWsCorsOrigin(),
     credentials: true,
   },
   namespace: '/giveaways',

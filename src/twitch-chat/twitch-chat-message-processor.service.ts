@@ -100,16 +100,13 @@ export class TwitchChatMessageProcessorService {
     const ts = timestamp || new Date();
 
     if (this.runtime.isWinnerAwaitingChatResponse(giveawayId, twitchUserId)) {
-      const responded = await this.winnersService.respondByChatMessage(
+      await this.winnersService.respondByChatMessage(
         giveawayId,
         twitchUserId,
         message,
         username,
         ts,
       );
-      if (responded) {
-        this.runtime.forgetWinnerAwaitingChatResponse(giveawayId, twitchUserId);
-      }
     }
 
     const giveaway = await this.runtime.getGiveawayCached(giveawayId);

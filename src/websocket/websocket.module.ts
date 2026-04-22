@@ -19,8 +19,10 @@ import { ParticipantsModule } from '../participants/participants.module.js';
       useFactory: (config: ConfigService): JwtModuleOptions => ({
         secret: config.getOrThrow<string>('JWT_SECRET'),
         signOptions: {
-          expiresIn: (config.get<string>('JWT_EXPIRES_IN') || '7d') as JwtModuleOptions['signOptions'] extends { expiresIn?: infer E } ? E : never,
+          algorithm: 'HS256',
+          expiresIn: (config.get<string>('JWT_EXPIRES_IN') || '1d') as JwtModuleOptions['signOptions'] extends { expiresIn?: infer E } ? E : never,
         },
+        verifyOptions: { algorithms: ['HS256'] },
       }),
     }),
   ],

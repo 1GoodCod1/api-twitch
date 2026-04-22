@@ -41,7 +41,7 @@ export class ChannelPointsWebhookController {
 
   @Post()
   @SkipThrottle()
-  handle(@Req() req: WebhookRequest, @Res() res: Response): void {
+  async handle(@Req() req: WebhookRequest, @Res() res: Response): Promise<void> {
     const rawBody = req.rawBody;
     if (!rawBody || !Buffer.isBuffer(rawBody)) {
       this.logger.warn('EventSub webhook: нет rawBody — проверьте middleware для /webhooks/twitch/eventsub');
@@ -51,7 +51,7 @@ export class ChannelPointsWebhookController {
 
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const messageType = req.headers['twitch-eventsub-message-type'] as string | undefined;
-    const result = this.eventSub.handleWebhook(
+    const result = await this.eventSub.handleWebhook(
       messageType,
       body,
       rawBody,

@@ -29,7 +29,7 @@ export class TwitchChatGiveawayRedisListenerService {
         if (data.event === 'winner-selected' && data.giveawayId) {
           const twitchUserId = data.payload?.twitchUserId;
           if (twitchUserId) {
-            this.runtime.noteWinnerAwaitingChatResponse(data.giveawayId, twitchUserId);
+            this.runtime.setAwaitingChatWinners(data.giveawayId, [twitchUserId]);
           }
         }
       } catch {
