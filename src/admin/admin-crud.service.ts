@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-/** Минимальный набор методов Prisma delegate для generic CRUD в админке. */
+/** Minimal Prisma delegate interface for generic CRUD in admin */
 type PrismaModelDelegate = {
   findMany: (args: object) => Promise<object[]>;
   findUnique: (args: object) => Promise<object | null>;
@@ -29,11 +29,14 @@ export interface AdminListQueryOptions {
   take?: number;
 }
 
-/** Максимальный размер страницы react-admin — защита от DoS через range=[0, 1e6]. */
+/** Max page size for react-admin - prevents DoS via range=[0, 1e6] */
 export const ADMIN_MAX_PAGE_SIZE = 200;
 
+/** Max skip value - prevents O(n) database scans */
+export const ADMIN_MAX_SKIP = 100000;
+
 /**
- * Универсальный CRUD по разрешённым моделям Prisma (без знания формата react-admin).
+ * Universal CRUD for allowed Prisma models
  */
 @Injectable()
 export class AdminCrudService {
@@ -67,9 +70,7 @@ export class AdminCrudService {
   };
 
   /**
-   * Разрешённые поля для сортировки по ресурсу.
-   * Всё, что не в списке, отбрасывается, чтобы не пробрасывать произвольные
-   * поля/relation в Prisma orderBy (DoS + утечка через порядок).
+   * Allowed sort fields per resource - whitelist prevents DoS via arbitrary fields
    */
   private readonly allowedSortFields: Record<string, readonly string[]> = {
     users: ['id', 'twitchUserId', 'twitchUsername', 'email', 'createdAt', 'updatedAt'],
@@ -77,6 +78,21 @@ export class AdminCrudService {
     giveaways: ['id', 'streamerId', 'type', 'title', 'status', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'],
     giveawayRules: ['id', 'streamerId', 'giveawayId', 'createdAt', 'updatedAt'],
     participants: ['id', 'giveawayId', 'userId', 'twitchUsername', 'entryWeight', 'isEligible', 'entryTimestamp', 'createdAt'],
+    winners: ['id', 'giveawayId', 'userId', 'streamerId', 'twitchUsername', 'status', 'wonAt', 'createdAt', 'updatedAt'],
+    streamerNotes: ['id', 'streamerId', 'winnerId', 'userId', 'createdAt', 'updatedAt'],
+    chatMessages: ['id', 'userId', 'giveawayId', 'twitchUsername', 'channelId', 'timestamp'],
+    aiAnalysis: ['id', 'userId', 'winnerId', 'trustScore', 'recommendation', 'createdAt', 'updatedAt'],
+  };
+
+  /**
+   * Allowed filter fields per resource - whitelist prevents query injection
+   */
+  private readonly allowedFilterFields: Record<string, readonly string[]> = {
+    users: ['id', 'twitchUserId', 'twitchUsername', 'email', 'createdAt', 'updatedAt'],
+    streamers: ['id', 'twitchChannelName', 'twitchUsername', 'role', 'isActive', 'createdAt', 'updatedAt'],
+    giveaways: ['id', 'streamerId', 'type', 'title', 'status', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'],
+    giveawayRules: ['id', 'streamerId', 'giveawayId', 'createdAt', 'updatedAt'],
+    participants: ['id', 'giveawayId', 'userId', 'twitchUsername', 'isEligible', 'createdAt'],
     winners: ['id', 'giveawayId', 'userId', 'streamerId', 'twitchUsername', 'status', 'wonAt', 'createdAt', 'updatedAt'],
     streamerNotes: ['id', 'streamerId', 'winnerId', 'userId', 'createdAt', 'updatedAt'],
     chatMessages: ['id', 'userId', 'giveawayId', 'twitchUsername', 'channelId', 'timestamp'],
@@ -98,6 +114,12 @@ export class AdminCrudService {
     if (take === undefined) return undefined;
     if (!Number.isFinite(take) || take <= 0) return undefined;
     return Math.min(Math.floor(take), ADMIN_MAX_PAGE_SIZE);
+  }
+
+  private clampSkip(skip: number | undefined): number | undefined {
+    if (skip === undefined) return undefined;
+    if (!Number.isFinite(skip) || skip < 0) return undefined;
+    return Math.min(Math.floor(skip), ADMIN_MAX_SKIP);
   }
 
   constructor(private readonly prisma: PrismaService) {}
@@ -159,14 +181,14 @@ export class AdminCrudService {
   ): Promise<{ data: object[]; total: number }> {
     const model = this.getModel(resource);
 
-    const where = this.buildWhereClause(filters);
+    const where = this.buildWhereClause(resource, filters);
     const orderBy = this.buildOrderBy(resource, options.sort, options.order);
 
     const [data, total] = await Promise.all([
       model.findMany({
         where,
         orderBy,
-        skip: options.skip,
+        skip: this.clampSkip(options.skip),
         take: this.clampTake(options.take),
       }),
       model.count({ where }),
@@ -261,7 +283,7 @@ export class AdminCrudService {
     const model = this.getModel(resource);
 
     const where = {
-      ...this.buildWhereClause(filters),
+      ...this.buildWhereClause(resource, filters),
       [targetField]: targetId,
     };
 
@@ -271,7 +293,7 @@ export class AdminCrudService {
       model.findMany({
         where,
         orderBy,
-        skip: options.skip,
+        skip: this.clampSkip(options.skip),
         take: this.clampTake(options.take),
       }),
       model.count({ where }),
@@ -285,11 +307,21 @@ export class AdminCrudService {
     return { id };
   }
 
-  private buildWhereClause(filters: Record<string, unknown>): Record<string, unknown> {
+  private buildWhereClause(resource: string, filters: Record<string, unknown>): Record<string, unknown> {
     const where: Record<string, unknown> = {};
+    const allowedFields = this.allowedFilterFields[resource] || [];
 
     for (const [key, value] of Object.entries(filters)) {
       if (value === undefined || value === null || value === '') {
+        continue;
+      }
+
+      // Extract base field name (remove operators like _like, _gte, _lte)
+      const fieldMatch = key.match(/^([a-zA-Z0-9_]+?)(?:_like|_gte|_lte)?$/);
+      const baseField = fieldMatch ? fieldMatch[1] : key;
+
+      // Whitelist check - only allow fields in allowedFields
+      if (!allowedFields.includes(baseField)) {
         continue;
       }
 

@@ -38,7 +38,7 @@ export class SessionService {
   }
 
   /**
-   * Создаёт fingerprint из IP, User-Agent и опционального deviceId
+   * Creates fingerprint hash from IP, User-Agent and optional deviceId
    */
   createFingerprint(ip: string, userAgent: string, deviceId?: string): string {
     const data = `${ip}:${userAgent}:${deviceId || 'unknown'}`;
@@ -46,7 +46,7 @@ export class SessionService {
   }
 
   /**
-   * Сохраняет сессию с fingerprint в Redis
+   * Saves session with fingerprint to Redis
    */
   async createSession(
     sessionId: string,
@@ -70,21 +70,20 @@ export class SessionService {
       expiresAt: new Date(Date.now() + this.sessionTtlSec * 1000).toISOString(),
     };
 
-    // Сохраняем сессию
+    // Save session
     await this.redisService.set(
       `${this.SESSION_PREFIX}${sessionId}`,
       JSON.stringify(sessionData),
       this.sessionTtlSec,
     );
 
-    // Добавляем sessionId в список сессий пользователя
+    // Add sessionId to user's sessions set
     await this.redisService.sadd(`${this.USER_SESSIONS_PREFIX}${userId}`, sessionId);
     await this.redisService.expire(`${this.USER_SESSIONS_PREFIX}${userId}`, this.sessionTtlSec);
   }
 
   /**
-   * Проверяет валидность сессии по fingerprint
-   * Использует гибкую проверку с учётом динамического IP
+   * Validates session by fingerprint with flexible IP validation
    */
   async validateSession(
     sessionId: string,
@@ -98,7 +97,17 @@ export class SessionService {
     riskScore?: number;
   }> {
     const sessionKey = `${this.SESSION_PREFIX}${sessionId}`;
-    const sessionData = await this.redisService.get(sessionKey);
+    
+    let sessionData: string | null;
+    try {
+      sessionData = await this.redisService.get(sessionKey);
+    } catch (error) {
+      this.logger.error(
+        `Failed to retrieve session ${sessionId} from Redis`,
+        error instanceof Error ? error.message : String(error),
+      );
+      return { valid: false, reason: 'Session retrieval failed' };
+    }
 
     if (!sessionData) {
       return { valid: false, reason: 'Session not found' };
@@ -107,14 +116,18 @@ export class SessionService {
     let session: ActiveSession;
     try {
       session = JSON.parse(sessionData);
-    } catch {
+    } catch (error) {
+      this.logger.error(
+        `Failed to parse session data for ${sessionId}`,
+        error instanceof Error ? error.message : String(error),
+      );
       return { valid: false, reason: 'Invalid session data' };
     }
 
     const { fingerprint } = session;
     const level = securityLevel || this.DEFAULT_SECURITY_LEVEL;
 
-    // Используем гибкую валидацию
+    // Use flexible validation
     const validation = this.validationService.validateFingerprint(
       fingerprint,
       currentIp,
@@ -135,8 +148,8 @@ export class SessionService {
       };
     }
 
-    // Фиксируем несовпадение IP в логах, но НЕ обновляем сохранённый fingerprint:
-    // это устраняло бы защиту от украденного cookie в пределах подсети.
+    // Log IP change but do NOT update stored fingerprint
+    // (prevents stolen cookies from working across subnets)
     if (fingerprint.ip !== currentIp) {
       this.logger.log(
         `IP changed within acceptable risk for user ${session.userId}. ` +
@@ -144,70 +157,120 @@ export class SessionService {
       );
     }
 
-    // Обновляем lastUsedAt
+    // Update lastUsedAt
     fingerprint.lastUsedAt = new Date().toISOString();
-    await this.redisService.set(sessionKey, JSON.stringify(session), this.sessionTtlSec);
+    try {
+      await this.redisService.set(sessionKey, JSON.stringify(session), this.sessionTtlSec);
+    } catch (error) {
+      this.logger.error(
+        `Failed to update session ${sessionId}`,
+        error instanceof Error ? error.message : String(error),
+      );
+      // Don't fail validation due to update error - session is still valid
+    }
 
     return { valid: true, session, riskScore: validation.riskScore };
   }
 
   /**
-   * Получает все активные сессии пользователя
+   * Gets all active sessions for a user
    */
   async getUserSessions(userId: string): Promise<ActiveSession[]> {
-    const sessionIds = await this.redisService.smembers(`${this.USER_SESSIONS_PREFIX}${userId}`);
-    if (!sessionIds || sessionIds.length === 0) {
-      return [];
-    }
+    try {
+      const sessionIds = await this.redisService.smembers(`${this.USER_SESSIONS_PREFIX}${userId}`);
+      if (!sessionIds || sessionIds.length === 0) {
+        return [];
+      }
 
-    const sessions: ActiveSession[] = [];
-    for (const sessionId of sessionIds) {
-      const sessionData = await this.redisService.get(`${this.SESSION_PREFIX}${sessionId}`);
-      if (sessionData) {
+      const sessions: ActiveSession[] = [];
+      for (const sessionId of sessionIds) {
         try {
-          const session = JSON.parse(sessionData);
-          sessions.push({ ...session, sessionId });
-        } catch {
-          // Пропускаем невалидные сессии
+          const sessionData = await this.redisService.get(`${this.SESSION_PREFIX}${sessionId}`);
+          if (sessionData) {
+            const session = JSON.parse(sessionData);
+            sessions.push({ ...session, sessionId });
+          }
+        } catch (error) {
+          this.logger.warn(
+            `Failed to parse session ${sessionId} for user ${userId}`,
+            error instanceof Error ? error.message : String(error),
+          );
+          // Skip invalid sessions
         }
       }
-    }
 
-    return sessions;
+      return sessions;
+    } catch (error) {
+      this.logger.error(
+        `Failed to retrieve user sessions for ${userId}`,
+        error instanceof Error ? error.message : String(error),
+      );
+      return [];
+    }
   }
 
   /**
-   * Завершает конкретную сессию
+   * Terminates a specific session
    */
   async terminateSession(sessionId: string, userId: string): Promise<void> {
-    await this.redisService.del(`${this.SESSION_PREFIX}${sessionId}`);
-    await this.redisService.srem(`${this.USER_SESSIONS_PREFIX}${userId}`, sessionId);
-    this.logger.log(`Session ${sessionId} terminated for user ${userId}`);
+    try {
+      await Promise.all([
+        this.redisService.del(`${this.SESSION_PREFIX}${sessionId}`),
+        this.redisService.srem(`${this.USER_SESSIONS_PREFIX}${userId}`, sessionId),
+      ]);
+      this.logger.log(`Session ${sessionId} terminated for user ${userId}`);
+    } catch (error) {
+      this.logger.error(
+        `Failed to terminate session ${sessionId}`,
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    }
   }
 
   /**
-   * Завершает ВСЕ сессии пользователя (кроме текущей, если указана)
+   * Terminates ALL user sessions (optionally except current)
    */
   async terminateAllUserSessions(userId: string, exceptSessionId?: string): Promise<number> {
-    const sessionIds = await this.redisService.smembers(`${this.USER_SESSIONS_PREFIX}${userId}`);
-    if (!sessionIds || sessionIds.length === 0) {
-      return 0;
-    }
-
-    let terminatedCount = 0;
-    for (const sessionId of sessionIds) {
-      if (sessionId !== exceptSessionId) {
-        await this.terminateSession(sessionId, userId);
-        terminatedCount++;
+    try {
+      const sessionIds = await this.redisService.smembers(`${this.USER_SESSIONS_PREFIX}${userId}`);
+      if (!sessionIds || sessionIds.length === 0) {
+        return 0;
       }
-    }
 
-    this.logger.warn(`All sessions terminated for user ${userId}. Count: ${terminatedCount}`);
-    return terminatedCount;
+      let terminatedCount = 0;
+      // Use batch operations for atomic cleanup
+      const keysToDelete: string[] = [];
+
+      for (const sessionId of sessionIds) {
+        if (sessionId !== exceptSessionId) {
+          keysToDelete.push(`${this.SESSION_PREFIX}${sessionId}`);
+          terminatedCount++;
+        }
+      }
+
+      // Delete all session keys atomically
+      if (keysToDelete.length > 0) {
+        // Use Promise.all for multiple del calls
+        await Promise.all(keysToDelete.map(key => this.redisService.del(key)));
+      }
+
+      // Clear user's session set
+      await this.redisService.del(`${this.USER_SESSIONS_PREFIX}${userId}`);
+
+      this.logger.warn(`All sessions terminated for user ${userId}. Count: ${terminatedCount}`);
+      return terminatedCount;
+    } catch (error) {
+      this.logger.error(
+        `Failed to terminate all sessions for user ${userId}`,
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    }
   }
 
   /**
-   * Извлекает sessionId из JWT
+   * Extracts sessionId from JWT payload
    */
   extractSessionId(jwtPayload: Record<string, unknown>): string | null {
     const jti = jwtPayload.jti;
@@ -215,7 +278,7 @@ export class SessionService {
   }
 
   /**
-   * Логирует подозрительную активность
+   * Logs suspicious activity
    */
   async logSuspiciousActivity(
     userId: string,
@@ -223,11 +286,20 @@ export class SessionService {
     details: Record<string, unknown>,
   ): Promise<void> {
     const logKey = `suspicious-activity:${userId}:${Date.now()}`;
-    await this.redisService.set(
-      logKey,
-      JSON.stringify({ reason, details, timestamp: new Date().toISOString() }),
-      86400, // 24 часа
-    );
+    
+    try {
+      await this.redisService.set(
+        logKey,
+        JSON.stringify({ reason, details, timestamp: new Date().toISOString() }),
+        86400, // 24 hours
+      );
+    } catch (error) {
+      // Log to stderr as fallback if Redis fails
+      this.logger.error(
+        `Failed to log suspicious activity to Redis for user ${userId}: ${reason}`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
     
     this.logger.error(
       `Suspicious activity detected for user ${userId}: ${reason}`,

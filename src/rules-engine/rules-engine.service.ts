@@ -107,6 +107,7 @@ export class RulesEngineService {
       }
     }
 
+    // accountAgeDaysMin = 0 / null / undefined означает «фильтр выключен» (truthy-проверка намеренная).
     if (rules.accountAgeDaysMin) {
       if (!participantData.accountAgeDays) {
         const accountAge = await this.getAccountAge(participantData.twitchUserId, accessToken);

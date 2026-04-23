@@ -8,6 +8,7 @@ import { RedisService } from '../redis/redis.service.js';
 import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
 import { ParticipantRegistrationService } from './participant-registration.service.js';
 import { PARTICIPANT_VALIDATION_QUEUE } from './constants.js';
+import { GIVEAWAY_REDIS_CHANNELS } from '../twitch-chat/giveaway-redis.constants.js';
 
 /**
  * Slow Path сервис для валидации участников с проверкой правил
@@ -24,6 +25,8 @@ export interface ParticipantValidationJob {
   streamerId: string;
   accessToken: string;
   rules: GiveawayRule;
+  /** Timestamp исходного chat-сообщения — нужен, чтобы фронт смог замёрджить обновление статуса по ключу (userId,message,секунда). */
+  entryTimestamp: string;
 }
 
 @Processor(PARTICIPANT_VALIDATION_QUEUE)
@@ -52,6 +55,7 @@ export class ParticipantValidationService {
     streamerId: string,
     accessToken: string,
     rules: GiveawayRule,
+    entryTimestamp: Date,
   ): Promise<{ queued: boolean; alreadyParticipated: boolean }> {
     // Быстрая проверка участия через bitmap
     const alreadyParticipated = await this.participantRegistration.hasParticipated(
@@ -89,6 +93,7 @@ export class ParticipantValidationService {
         streamerId,
         accessToken,
         rules,
+        entryTimestamp: entryTimestamp.toISOString(),
       },
       {
         attempts: 3, // Retry до 3 раз при ошибках API
@@ -111,8 +116,18 @@ export class ParticipantValidationService {
    */
   @Process({ concurrency: 15 })
   async processParticipantValidation(job: Bull.Job<ParticipantValidationJob>) {
-    const { giveawayId, userId, twitchUserId, twitchUsername, channelId, accessToken, rules } =
-      job.data;
+    const {
+      giveawayId,
+      userId,
+      twitchUserId,
+      twitchUsername,
+      message,
+      channelId,
+      streamerId,
+      accessToken,
+      rules,
+      entryTimestamp,
+    } = job.data;
 
     try {
       // Проверяем правила через RulesEngine
@@ -138,12 +153,43 @@ export class ParticipantValidationService {
         },
       });
 
-      // Если eligible, увеличиваем счетчик в Redis
+      // Если eligible, увеличиваем счетчик в Redis и публикуем новый participant-count
       if (evaluation.eligible) {
         const countKey = `giveaway:count:eligible:${giveawayId}`;
-        await this.redisService.incr(countKey);
+        const newCount = await this.redisService.incr(countKey);
         await this.redisService.expire(countKey, 24 * 60 * 60);
+
+        await this.redisService.publish(
+          GIVEAWAY_REDIS_CHANNELS.wildcard,
+          JSON.stringify({
+            event: 'participant-count',
+            giveawayId,
+            streamerId,
+            payload: { count: newCount },
+          }),
+        );
       }
+
+      // Обновляем статус chat-сообщения на фронте: заменяем «Проверяем правила участия...»
+      // на финальный eligible/rejectionReason. Ключ мёрджа на фронте = userId+message+секунда,
+      // поэтому передаём исходный entryTimestamp.
+      await this.redisService.publish(
+        GIVEAWAY_REDIS_CHANNELS.wildcard,
+        JSON.stringify({
+          event: 'chat-message-update',
+          giveawayId,
+          streamerId,
+          payload: {
+            userId,
+            username: twitchUsername,
+            message: message ?? '',
+            timestamp: entryTimestamp,
+            isParticipant: evaluation.eligible,
+            eligible: evaluation.eligible,
+            rejectionReason: evaluation.rejectionReason,
+          },
+        }),
+      );
 
       console.log(
         `Validated participant ${twitchUsername} for giveaway ${giveawayId}: ${evaluation.eligible ? 'ELIGIBLE' : 'NOT ELIGIBLE'}`,

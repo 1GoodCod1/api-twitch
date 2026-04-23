@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SessionFingerprint } from './session.service.js';
+import UAParser from 'ua-parser-js';
 
 export enum SecurityLevel {
-  STRICT = 'strict',       // Точное совпадение IP + UA
-  MODERATE = 'moderate',   // Подсеть /24 + UA
-  RELAXED = 'relaxed',     // Только User-Agent
+  STRICT = 'strict',       // Exact IP + UA match
+  MODERATE = 'moderate',   // Same subnet /24 + UA
+  RELAXED = 'relaxed',     // User-Agent only
 }
 
 export interface IpValidationDetails {
@@ -29,9 +30,10 @@ export interface ValidationResult {
 @Injectable()
 export class SessionValidationService {
   private readonly logger = new Logger(SessionValidationService.name);
+  private readonly uaParser = new UAParser();
 
   /**
-   * Валидирует сессию с учётом уровня безопасности
+   * Validates session with security level consideration
    */
   validateFingerprint(
     stored: SessionFingerprint,
@@ -42,7 +44,7 @@ export class SessionValidationService {
     let riskScore = 0;
     const details: SessionValidationDetails = {};
 
-    // Проверка User-Agent (обязательная для всех уровней)
+    // User-Agent validation (mandatory for all levels)
     const uaMatch = this.validateUserAgent(stored.userAgent, currentUserAgent);
     if (!uaMatch.match) {
       riskScore += 50;
@@ -52,7 +54,7 @@ export class SessionValidationService {
       };
     }
 
-    // Проверка IP в зависимости от уровня безопасности
+    // IP validation based on security level
     const ipValidation = this.validateIp(
       stored.ip,
       currentIp,
@@ -64,7 +66,7 @@ export class SessionValidationService {
       details.ipValidation = ipValidation.details;
     }
 
-    // Решение на основе risk score
+    // Risk evaluation
     const valid = this.evaluateRisk(riskScore, securityLevel);
 
     if (!valid) {
@@ -83,16 +85,31 @@ export class SessionValidationService {
   }
 
   /**
-   * Проверяет IP в зависимости от уровня безопасности
+   * Validates IP based on security level with IPv4 and IPv6 support
    */
   private validateIp(
     storedIp: string,
     currentIp: string,
     level: SecurityLevel,
   ): { riskScore: number; details?: IpValidationDetails } {
-    // Точное совпадение - всегда безопасно
+    // Exact match is always safe
     if (storedIp === currentIp) {
       return { riskScore: 0 };
+    }
+
+    // Validate IP format
+    const storedIsValid = this.isValidIp(storedIp);
+    const currentIsValid = this.isValidIp(currentIp);
+
+    if (!storedIsValid || !currentIsValid) {
+      return {
+        riskScore: 30,
+        details: {
+          expected: storedIp,
+          current: currentIp,
+          reason: 'Invalid IP format detected',
+        },
+      };
     }
 
     const details: IpValidationDetails = {
@@ -108,7 +125,7 @@ export class SessionValidationService {
         };
 
       case SecurityLevel.MODERATE:
-        const sameSubnet = this.isSameSubnet(storedIp, currentIp, 24);
+        const sameSubnet = this.isSameSubnet(storedIp, currentIp);
         if (sameSubnet) {
           return {
             riskScore: 10,
@@ -132,7 +149,128 @@ export class SessionValidationService {
   }
 
   /**
-   * Проверяет User-Agent на совпадение (с учётом минорных версий)
+   * Checks if IP is valid (IPv4 or IPv6)
+   */
+  private isValidIp(ip: string): boolean {
+    if (!ip || typeof ip !== 'string') return false;
+    
+    // IPv4 validation
+    if (this.isValidIpv4(ip)) return true;
+    
+    // IPv6 validation
+    if (this.isValidIpv6(ip)) return true;
+    
+    return false;
+  }
+
+  /**
+   * Validates IPv4 address format
+   */
+  private isValidIpv4(ip: string): boolean {
+    const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
+    if (!ipv4Regex.test(ip)) return false;
+    
+    const parts = ip.split('.');
+    return parts.every(part => {
+      const num = parseInt(part, 10);
+      return num >= 0 && num <= 255;
+    });
+  }
+
+  /**
+   * Validates IPv6 address format (basic validation)
+   */
+  private isValidIpv6(ip: string): boolean {
+    // Simple IPv6 validation - contains : and hex characters
+    const ipv6Regex = /^([\da-f]{0,4}:){2,7}[\da-f]{0,4}$/i;
+    return ipv6Regex.test(ip);
+  }
+
+  /**
+   * Checks if two IPs are in the same /24 subnet (IPv4 only)
+   */
+  private isSameSubnet(ip1: string, ip2: string): boolean {
+    try {
+      // IPv4 /24 subnet check
+      if (this.isValidIpv4(ip1) && this.isValidIpv4(ip2)) {
+        const ip1Parts = ip1.split('.').map(Number);
+        const ip2Parts = ip2.split('.').map(Number);
+
+        // Compare first 3 octets (/24)
+        return (
+          ip1Parts[0] === ip2Parts[0] &&
+          ip1Parts[1] === ip2Parts[1] &&
+          ip1Parts[2] === ip2Parts[2]
+        );
+      }
+
+      // IPv6 - compare first 64 bits (same /64 network)
+      if (this.isValidIpv6(ip1) && this.isValidIpv6(ip2)) {
+        return this.isSameIpv6Subnet(ip1, ip2);
+      }
+
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Checks if two IPv6 addresses are in the same /64 subnet
+   */
+  private isSameIpv6Subnet(ip1: string, ip2: string): boolean {
+    try {
+      // Expand IPv6 addresses
+      const expanded1 = this.expandIpv6(ip1);
+      const expanded2 = this.expandIpv6(ip2);
+
+      if (!expanded1 || !expanded2) return false;
+
+      // Compare first 64 bits (4 groups of 16 bits each)
+      const groups1 = expanded1.split(':').slice(0, 4);
+      const groups2 = expanded2.split(':').slice(0, 4);
+
+      return groups1.join(':') === groups2.join(':');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Expands IPv6 address (basic expansion for :: notation)
+   */
+  private expandIpv6(ip: string): string | null {
+    try {
+      // This is a simplified expansion - full RFC5952 compliance requires more logic
+      if (!ip.includes(':')) return null;
+
+      // If already expanded, return as-is
+      if (ip.split(':').length === 8) {
+        return ip;
+      }
+
+      // Handle :: compression
+      if (ip.includes('::')) {
+        const [before, after] = ip.split('::');
+        const beforeGroups = before ? before.split(':') : [];
+        const afterGroups = after ? after.split(':') : [];
+        const missingGroups = 8 - beforeGroups.length - afterGroups.length;
+        const zeros = Array(missingGroups).fill('0000');
+        return [
+          ...beforeGroups,
+          ...zeros,
+          ...afterGroups,
+        ].join(':');
+      }
+
+      return ip;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Validates User-Agent with browser and OS matching
    */
   private validateUserAgent(
     storedUa: string,
@@ -141,21 +279,24 @@ export class SessionValidationService {
     match: boolean;
     details?: {
       reason?: string;
-      stored?: { browser: string; os: string };
-      current?: { browser: string; os: string };
+      stored?: { browser: string; version: string; os: string };
+      current?: { browser: string; version: string; os: string };
     };
   } {
-    // Точное совпадение
+    // Exact match
     if (storedUa === currentUa) {
       return { match: true };
     }
 
-    // Извлекаем основные компоненты (браузер, ОС)
+    // Parse both UAs
     const storedParts = this.parseUserAgent(storedUa);
     const currentParts = this.parseUserAgent(currentUa);
 
-    // Проверяем браузер и ОС (игнорируем минорные версии)
-    const browserMatch = storedParts.browser === currentParts.browser;
+    // Check browser and OS (ignore patch version differences)
+    const browserMatch = 
+      storedParts.browser === currentParts.browser &&
+      storedParts.majorVersion === currentParts.majorVersion;
+    
     const osMatch = storedParts.os === currentParts.os;
 
     if (browserMatch && osMatch) {
@@ -175,82 +316,51 @@ export class SessionValidationService {
   }
 
   /**
-   * Парсит User-Agent для извлечения браузера и ОС
+   * Parses User-Agent using ua-parser-js
    */
-  private parseUserAgent(ua: string): { browser: string; os: string } {
-    const browser = this.extractBrowser(ua);
-    const os = this.extractOS(ua);
-    return { browser, os };
-  }
-
-  private extractBrowser(ua: string): string {
-    if (ua.includes('Chrome')) return 'Chrome';
-    if (ua.includes('Firefox')) return 'Firefox';
-    if (ua.includes('Safari') && !ua.includes('Chrome')) return 'Safari';
-    if (ua.includes('Edge')) return 'Edge';
-    if (ua.includes('Opera')) return 'Opera';
-    return 'Unknown';
-  }
-
-  private extractOS(ua: string): string {
-    if (ua.includes('Windows')) return 'Windows';
-    if (ua.includes('Mac OS')) return 'macOS';
-    if (ua.includes('Linux')) return 'Linux';
-    if (ua.includes('Android')) return 'Android';
-    if (ua.includes('iOS') || ua.includes('iPhone') || ua.includes('iPad')) return 'iOS';
-    return 'Unknown';
-  }
-
-  /**
-   * Проверяет, находятся ли два IP в одной подсети
-   */
-  private isSameSubnet(ip1: string, ip2: string, prefixLength: number): boolean {
+  private parseUserAgent(ua: string): {
+    browser: string;
+    majorVersion: string;
+    version: string;
+    os: string;
+  } {
     try {
-      const ip1Parts = ip1.split('.').map(Number);
-      const ip2Parts = ip2.split('.').map(Number);
-
-      if (ip1Parts.length !== 4 || ip2Parts.length !== 4) {
-        return false;
-      }
-
-      // Для /24 проверяем первые 3 октета
-      if (prefixLength === 24) {
-        return (
-          ip1Parts[0] === ip2Parts[0] &&
-          ip1Parts[1] === ip2Parts[1] &&
-          ip1Parts[2] === ip2Parts[2]
-        );
-      }
-
-      // Для /16 проверяем первые 2 октета
-      if (prefixLength === 16) {
-        return ip1Parts[0] === ip2Parts[0] && ip1Parts[1] === ip2Parts[1];
-      }
-
-      return false;
+      const result = this.uaParser.setUA(ua).getResult();
+      
+      return {
+        browser: result.browser.name || 'Unknown',
+        majorVersion: result.browser.major || '0',
+        version: result.browser.version || 'Unknown',
+        os: result.os.name || 'Unknown',
+      };
     } catch {
-      return false;
+      return {
+        browser: 'Unknown',
+        majorVersion: '0',
+        version: 'Unknown',
+        os: 'Unknown',
+      };
     }
   }
 
   /**
-   * Оценивает риск и принимает решение
+   * Evaluates risk and makes decision
    */
   private evaluateRisk(riskScore: number, level: SecurityLevel): boolean {
     switch (level) {
       case SecurityLevel.STRICT:
-        return riskScore < 30; // Очень строго
+        return riskScore < 30;
       case SecurityLevel.MODERATE:
-        return riskScore < 60; // Умеренно
+        return riskScore < 60;
       case SecurityLevel.RELAXED:
-        return riskScore < 80; // Мягко (блокируем только явные атаки)
+        return riskScore < 80;
       default:
         return riskScore < 50;
     }
   }
 
   /**
-   * Формирует человеко-читаемую причину
+   * Generates human-readable reason for validation failure
    */
   private getReason(details: SessionValidationDetails): string {
     if (details.userAgentMismatch) {

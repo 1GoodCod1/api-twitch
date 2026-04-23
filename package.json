@@ -57,6 +57,7 @@
   },
   "dependencies": {
     "@nestjs/axios": "^4.0.1",
+    "ua-parser-js": "^1.0.37",
     "@nestjs/bull": "^11.0.4",
     "@nestjs/common": "^11.1.19",
     "@nestjs/config": "^4.0.4",
@@ -104,6 +105,7 @@
     "@types/express": "^5.0.6",
     "@types/express-session": "^1.19.0",
     "@types/jest": "^30.0.0",
+    "@types/ua-parser-js": "^0.7.38",
     "@types/mocha": "^10.0.10",
     "@types/node": "^25.6.0",
     "@types/passport-jwt": "^4.0.1",

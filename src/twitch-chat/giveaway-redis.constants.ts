@@ -10,4 +10,5 @@ export type GiveawayRedisPayloadEvent =
   | 'winner-selected'
   | 'participant-joined'
   | 'participant-count'
+  | 'chat-message-update'
   | 'winner-responded';

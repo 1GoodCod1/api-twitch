@@ -449,6 +449,13 @@ export class WebsocketGateway
           this.emitParticipantCount(giveawayId, countPayload?.count ?? 0, data.streamerId);
           break;
         }
+        case 'chat-message-update': {
+          // Финальный статус участника после async-валидации правил.
+          // Фронт мёрджит по ключу (userId, message, секунда timestamp) и заменяет
+          // «Проверяем правила участия...» на eligible/rejectionReason.
+          this.emitChatMessage(giveawayId, payload as StreamerChatMessagePayload, data.streamerId);
+          break;
+        }
         case 'giveaway-started':
           this.emitGiveawayStarted(giveawayId, (payload ?? {}) as Giveaway | Record<string, unknown>);
           break;

@@ -261,6 +261,7 @@ export class TwitchChatMessageProcessorService {
       giveaway.streamerId,
       this.cryptoService.decrypt(streamer.accessToken),
       giveaway.rules as GiveawayRule,
+      ts,
     );
 
     if (queued) {
@@ -271,7 +272,9 @@ export class TwitchChatMessageProcessorService {
           userId,
           username,
           message,
-          timestamp: new Date(),
+          // Тот же ts передаём в job — чтобы после валидации chat-message-update
+          // с тем же timestamp замёрджился на фронте с этим сообщением.
+          timestamp: ts,
           isParticipant: true,
           eligible: undefined,
           rejectionReason: 'Проверяем правила участия...',

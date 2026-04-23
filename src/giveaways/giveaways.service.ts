@@ -183,6 +183,9 @@ export class GiveawaysService implements OnModuleInit {
           },
         });
       }
+      // Сбрасываем закэшированные результаты eligibility — иначе пользователи, получившие
+      // отказ по старым правилам, не попадут под новые (cache TTL = 1 час).
+      await this.rulesEngine.invalidateRulesCache(id);
     }
 
     return this.findOne(id);
