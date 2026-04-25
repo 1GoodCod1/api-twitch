@@ -111,7 +111,7 @@ services:
     command: >
       -c '
       set -e;
-      cat > /etc/redis/sentinel.conf <<EOF
+      cat > /tmp/sentinel.conf <<EOF
       port 26379
       sentinel monitor mymaster redis 6379 2
       sentinel down-after-milliseconds mymaster 5000
@@ -121,7 +121,7 @@ services:
       sentinel resolve-hostnames yes
       sentinel announce-hostnames yes
       EOF
-      exec redis-sentinel /etc/redis/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
       '
     depends_on:
       redis:
@@ -139,7 +139,7 @@ services:
     command: >
       -c '
       set -e;
-      cat > /etc/redis/sentinel.conf <<EOF
+      cat > /tmp/sentinel.conf <<EOF
       port 26379
       sentinel monitor mymaster redis 6379 2
       sentinel down-after-milliseconds mymaster 5000
@@ -149,7 +149,7 @@ services:
       sentinel resolve-hostnames yes
       sentinel announce-hostnames yes
       EOF
-      exec redis-sentinel /etc/redis/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
       '
     depends_on:
       redis:
@@ -167,7 +167,7 @@ services:
     command: >
       -c '
       set -e;
-      cat > /etc/redis/sentinel.conf <<EOF
+      cat > /tmp/sentinel.conf <<EOF
       port 26379
       sentinel monitor mymaster redis 6379 2
       sentinel down-after-milliseconds mymaster 5000
@@ -177,7 +177,7 @@ services:
       sentinel resolve-hostnames yes
       sentinel announce-hostnames yes
       EOF
-      exec redis-sentinel /etc/redis/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
       '
     depends_on:
       redis:
