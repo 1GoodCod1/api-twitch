@@ -22,7 +22,7 @@ WORKDIR /app
 COPY package*.json ./
 
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --only=production --prefer-offline --no-audit --ignore-scripts && \
+    npm ci --omit=dev --prefer-offline --no-audit --ignore-scripts && \
     npm install prisma --no-audit --ignore-scripts
 
 COPY prisma ./prisma
