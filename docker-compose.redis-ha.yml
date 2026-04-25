@@ -29,8 +29,6 @@ services:
     image: redis:7-alpine
     container_name: twitch-backend-redis-master
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     # Master обязан иметь пароль — без него replicas и Sentinel'ы не смогут авторизоваться.
     # Если REDIS_PASSWORD не задан в .env — compose упадёт на проверке, это фича.
     command: >
@@ -57,8 +55,6 @@ services:
     image: redis:7-alpine
     container_name: twitch-backend-redis-replica-1
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     command: >
       redis-server
       --appendonly yes
@@ -82,8 +78,6 @@ services:
     image: redis:7-alpine
     container_name: twitch-backend-redis-replica-2
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     command: >
       redis-server
       --appendonly yes
@@ -107,8 +101,6 @@ services:
     image: redis:7-alpine
     container_name: twitch-backend-sentinel-1
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     entrypoint: /bin/sh
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
@@ -141,8 +133,6 @@ services:
     image: redis:7-alpine
     container_name: twitch-backend-sentinel-2
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     entrypoint: /bin/sh
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
@@ -171,8 +161,6 @@ services:
     image: redis:7-alpine
     container_name: twitch-backend-sentinel-3
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     entrypoint: /bin/sh
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
