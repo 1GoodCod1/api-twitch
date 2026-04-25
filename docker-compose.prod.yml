@@ -137,7 +137,7 @@ services:
     networks:
       - backend
     # Миграции с DIRECT_URL (обход PgBouncer), рантайм — через пул.
-    command: sh -c "DATABASE_URL=$$DIRECT_URL node_modules/.bin/prisma migrate deploy && node dist/src/main.js"
+    command: sh -c "node dist/src/main.js"
 
 volumes:
   postgres_data:
