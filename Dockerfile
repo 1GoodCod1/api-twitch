@@ -21,8 +21,8 @@ WORKDIR /app
 
 COPY package*.json ./
 
-RUN npm ci --omit=dev --no-audit && \
-    npm install prisma --no-audit
+RUN npm ci --omit=dev --no-audit --legacy-peer-deps && \
+    npm install prisma --no-audit --legacy-peer-deps
 
 COPY prisma ./prisma
 RUN npm run prisma:generate
