@@ -35,8 +35,8 @@ services:
       redis-server
       --appendonly yes
       --replica-announce-ip redis
-      --requirepass $${REDIS_PASSWORD:?REDIS_PASSWORD is required for HA mode}
-      --masterauth $${REDIS_PASSWORD}
+      --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required for HA mode}
+      --masterauth ${REDIS_PASSWORD}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required for HA mode}
     ports:
@@ -60,8 +60,8 @@ services:
       --appendonly yes
       --replicaof redis 6379
       --replica-announce-ip redis-replica-1
-      --requirepass $${REDIS_PASSWORD}
-      --masterauth $${REDIS_PASSWORD}
+      --requirepass ${REDIS_PASSWORD}
+      --masterauth ${REDIS_PASSWORD}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
     # Реплики наружу не выставляем: при failover'е любая из них может стать master,
@@ -83,8 +83,8 @@ services:
       --appendonly yes
       --replicaof redis 6379
       --replica-announce-ip redis-replica-2
-      --requirepass $${REDIS_PASSWORD}
-      --masterauth $${REDIS_PASSWORD}
+      --requirepass ${REDIS_PASSWORD}
+      --masterauth ${REDIS_PASSWORD}
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
     volumes:
