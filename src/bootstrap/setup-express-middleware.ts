@@ -45,7 +45,7 @@ export function setupExpressMiddleware(
       cookie: {
         secure: isProd,
         httpOnly: true,
-        sameSite: isProd ? 'strict' : 'lax',
+        sameSite: 'lax',
         maxAge: SESSION_COOKIE_MAX_AGE_MS,
       },
     }),
