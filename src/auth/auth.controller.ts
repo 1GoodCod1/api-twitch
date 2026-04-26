@@ -33,18 +33,22 @@ export class AuthController {
     private authSessionFlow: AuthSessionFlowService,
   ) {}
 
-  @Get('twitch')
-  @UseGuards(AuthGuard('twitch'))
-  async twitchAuth(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    // Сохраняем origin (admin/streamer) в короткоживущей cookie для callback'а
-    const from = (req.query?.from as string | undefined) === 'admin' ? 'admin' : 'streamer';
-    res.cookie('oauth_origin', from, {
+  @Get('twitch-admin')
+  async twitchAdminInit(@Res() res: Response) {
+    // Ставим cookie и потом сами редиректим на /auth/twitch (где Passport guard сработает)
+    res.cookie('oauth_origin', 'admin', {
       httpOnly: true,
       secure: this.authSessionFlow.isProduction(),
       sameSite: 'lax',
-      maxAge: 5 * 60 * 1000, // 5 минут
+      maxAge: 5 * 60 * 1000,
       path: '/',
     });
+    return res.redirect('/auth/twitch');
+  }
+
+  @Get('twitch')
+  @UseGuards(AuthGuard('twitch'))
+  async twitchAuth() {
     // Passport redirects to Twitch
   }
 
