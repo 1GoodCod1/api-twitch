@@ -35,7 +35,16 @@ export class AuthController {
 
   @Get('twitch')
   @UseGuards(AuthGuard('twitch'))
-  async twitchAuth() {
+  async twitchAuth(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    // Сохраняем origin (admin/streamer) в короткоживущей cookie для callback'а
+    const from = (req.query?.from as string | undefined) === 'admin' ? 'admin' : 'streamer';
+    res.cookie('oauth_origin', from, {
+      httpOnly: true,
+      secure: this.authSessionFlow.isProduction(),
+      sameSite: 'lax',
+      maxAge: 5 * 60 * 1000, // 5 минут
+      path: '/',
+    });
     // Passport redirects to Twitch
   }
 
@@ -59,6 +68,12 @@ export class AuthController {
           userAgent: req.headers['user-agent'] || 'Unknown',
         });
       this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, sessionMaxAgeSec);
+      const origin = req.cookies?.['oauth_origin'];
+      res.clearCookie('oauth_origin', { path: '/' });
+      if (origin === 'admin') {
+        const adminUrl = this.authSessionFlow.getAdminBaseUrl();
+        return res.redirect(`${adminUrl}/`);
+      }
       return res.redirect(`${this.authSessionFlow.getFrontendBaseUrl()}/auth/callback`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

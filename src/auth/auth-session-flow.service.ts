@@ -20,6 +20,10 @@ export class AuthSessionFlowService {
     return this.configService.get<string>('FRONTEND_URL') || 'http://localhost:3001';
   }
 
+  getAdminBaseUrl(): string {
+    return this.configService.get<string>('ADMIN_URL') || this.getFrontendBaseUrl();
+  }
+
   isProduction(): boolean {
     return this.configService.get<boolean>('app.isProd') ?? false;
   }
