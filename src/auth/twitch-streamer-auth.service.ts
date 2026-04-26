@@ -55,13 +55,14 @@ export class TwitchStreamerAuthService {
     let streamer = await this.streamersService.findByTwitchChannelId(twitchUserId);
     const isAdminByConfig = role === 'ADMIN';
 
-    if (!isAdminByConfig) {
+    // Invite требуется только для НОВЫХ стримеров. Существующие логинятся как обычно.
+    if (!isAdminByConfig && !streamer) {
       if (!opts.inviteToken) {
         throw new UnauthorizedException('Streamer invite required');
       }
       await this.streamerInvitesService.assertInviteValidForOAuth(
         opts.inviteToken,
-        streamer?.id ?? null,
+        null,
       );
     }
 
