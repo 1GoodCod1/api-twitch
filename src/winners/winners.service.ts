@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ForbiddenException 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
+import { StreamerBlockedUsersService } from '../streamer-blocked-users/streamer-blocked-users.service.js';
 import { Winner, WinnerStatus, type User } from '@prisma/client';
 import { randomUUID } from 'crypto';
 
@@ -19,6 +20,7 @@ export class WinnersService {
     private prisma: PrismaService,
     private redisService: RedisService,
     private twitchService: TwitchService,
+    private blockedUsersService: StreamerBlockedUsersService,
   ) {}
 
   async create(data: CreateWinnerDto): Promise<Winner> {
@@ -300,14 +302,23 @@ export class WinnersService {
   }
 
   async block(winnerId: string, streamerId?: string): Promise<Winner> {
-    await this.findOne(winnerId, streamerId);
-    return this.prisma.winner.update({
+    const winner = await this.findOne(winnerId, streamerId);
+    const updated = await this.prisma.winner.update({
       where: { id: winnerId },
       data: {
         status: WinnerStatus.BLOCKED,
         blockedAt: new Date(),
       },
     });
+    // Помимо пометки текущего победителя — добавляем юзера в глобальный блок-лист
+    // стримера, чтобы он не участвовал в БУДУЩИХ розыгрышах. Идемпотентно (upsert).
+    await this.blockedUsersService.block(
+      winner.streamerId,
+      winner.twitchUserId,
+      winner.twitchUsername,
+      'Заблокирован при выборе победителя',
+    );
+    return updated;
   }
 
   /** Кулдаун отключён: при создании победителя cooldownUntil не устанавливается. */

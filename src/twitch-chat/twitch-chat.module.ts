@@ -15,6 +15,7 @@ import { RulesEngineModule } from '../rules-engine/rules-engine.module.js';
 import { WebsocketModule } from '../websocket/websocket.module.js';
 import { TwitchModule } from '../twitch/twitch.module.js';
 import { WinnersModule } from '../winners/winners.module.js';
+import { StreamerBlockedUsersModule } from '../streamer-blocked-users/streamer-blocked-users.module.js';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { WinnersModule } from '../winners/winners.module.js';
     WebsocketModule,
     TwitchModule,
     WinnersModule,
+    StreamerBlockedUsersModule,
   ],
   controllers: [TwitchChatController],
   providers: [

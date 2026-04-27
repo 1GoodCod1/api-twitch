@@ -54,9 +54,26 @@ model Streamer {
   notes             StreamerNote[]
   giveawayRules     GiveawayRule[]
   usedInvites       StreamerInvite[] @relation("StreamerInviteUsedBy")
+  blockedUsers      StreamerBlockedUser[]
 
   @@index([twitchChannelId])
   @@index([twitchUsername])
+}
+
+/// Глобальный блок-лист стримера: пользователи, которым запрещено участвовать
+/// во всех будущих розыгрышах этого стримера. Проверяется при регистрации.
+model StreamerBlockedUser {
+  streamerId     String
+  twitchUserId   String
+  twitchUsername String
+  reason         String?
+  blockedAt      DateTime @default(now())
+
+  streamer       Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@id([streamerId, twitchUserId])
+  @@index([streamerId])
+  @@index([twitchUserId])
 }
 
 /// Разовая ссылка-приглашение для логина стримера. Без неё новый Streamer

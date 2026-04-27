@@ -6,6 +6,7 @@ import { RedisModule } from '../redis/redis.module.js';
 import { StreamersModule } from '../streamers/streamers.module.js';
 import { TwitchModule } from '../twitch/twitch.module.js';
 import { GiveawayWinnersModule } from '../giveaway-winners/giveaway-winners.module.js';
+import { StreamerBlockedUsersModule } from '../streamer-blocked-users/streamer-blocked-users.module.js';
 
 @Module({
   imports: [
@@ -13,6 +14,7 @@ import { GiveawayWinnersModule } from '../giveaway-winners/giveaway-winners.modu
     RedisModule,
     StreamersModule,
     TwitchModule,
+    StreamerBlockedUsersModule,
     forwardRef(() => GiveawayWinnersModule),
   ],
   controllers: [WinnersController],

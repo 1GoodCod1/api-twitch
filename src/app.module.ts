@@ -24,6 +24,7 @@ import { PublicModule } from './public/public.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { MonitoringModule } from './monitoring/monitoring.module.js';
 import { StreamerInvitesModule } from './streamer-invites/streamer-invites.module.js';
+import { StreamerBlockedUsersModule } from './streamer-blocked-users/streamer-blocked-users.module.js';
 import configuration from './config/configuration.js';
 
 @Module({
@@ -67,6 +68,7 @@ import configuration from './config/configuration.js';
     WebsocketModule,
     PublicModule,
     StreamerInvitesModule,
+    StreamerBlockedUsersModule,
     AdminModule,
     MonitoringModule,
   ],

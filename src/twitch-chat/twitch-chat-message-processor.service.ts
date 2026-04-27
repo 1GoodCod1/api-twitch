@@ -14,6 +14,7 @@ import { GIVEAWAY_REDIS_CHANNELS } from './giveaway-redis.constants.js';
 import type { ChatMessageEvent } from './chat-message-event.types.js';
 import { ChatMessageArchiveService } from './chat-message-archive.service.js';
 import { GiveawayChatRuntimeService } from './giveaway-chat-runtime.service.js';
+import { StreamerBlockedUsersService } from '../streamer-blocked-users/streamer-blocked-users.service.js';
 import { messageMatchesKeywordAsWhole } from './chat-keyword.util.js';
 import {
   getChatEntryModeNormalized,
@@ -35,6 +36,7 @@ export class TwitchChatMessageProcessorService {
     private readonly cryptoService: CryptoService,
     private readonly archive: ChatMessageArchiveService,
     private readonly runtime: GiveawayChatRuntimeService,
+    private readonly blockedUsers: StreamerBlockedUsersService,
   ) {}
 
   async handleChatMessage(event: ChatMessageEvent): Promise<void> {
@@ -128,6 +130,28 @@ export class TwitchChatMessageProcessorService {
         event,
       );
       collectForStreamer?.({});
+      return;
+    }
+
+    // Глобальный блок-лист стримера: заблокированный юзер не участвует ни в одном
+    // его розыгрыше (ни сейчас, ни в будущем). Сообщение всё ещё показываем в
+    // чат-логе стримера со статусом «Не участвует» — пусть видит активность.
+    if (await this.blockedUsers.isBlocked(giveaway.streamerId, twitchUserId)) {
+      await this.emitChatMessage(
+        giveawayId,
+        undefined,
+        {
+          userId,
+          username,
+          message,
+          timestamp: new Date(),
+          isParticipant: false,
+          eligible: false,
+          rejectionReason: 'Заблокирован стримером',
+        },
+        event,
+      );
+      collectForStreamer?.({ eligible: false });
       return;
     }
 
