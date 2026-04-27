@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsInt, Min, IsEnum, IsObject, IsBoolean, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsInt, Min, Max, IsEnum, IsObject, IsBoolean, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { GiveawayType, Prisma } from '@prisma/client';
 
@@ -48,6 +48,16 @@ export class CreateGiveawayDto {
   @IsInt()
   @Min(0)
   duration?: number; // minutes, 0 = без таймера (завершение вручную)
+
+  /**
+   * Сколько победителей нужно выбрать в розыгрыше.
+   * 1..3 — продуктовый лимит, согласован со стримером.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  winnersCount?: number;
 
   @IsEnum(GiveawayType)
   type!: GiveawayType;

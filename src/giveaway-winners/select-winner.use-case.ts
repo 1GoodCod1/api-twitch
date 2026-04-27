@@ -13,6 +13,9 @@ interface RandomParticipantRow {
 /** Максимум попыток SRANDMEMBER при коллизии с excluded (предыдущими победителями). */
 const REDIS_RANDMEMBER_MAX_RETRIES = 10;
 
+/** TTL distributed-лока на выбор победителя — защита от двойного клика / гонки запросов. */
+const SELECT_WINNER_LOCK_TTL_SEC = 3;
+
 /**
  * Use-case: выбрать одного победителя по активному розыгрышу.
  * Единственная ответственность: пул участников → случайный выбор → запись победителя + публикация.
@@ -30,6 +33,22 @@ export class SelectWinnerUseCase {
   ) {}
 
   async run(giveawayId: string): Promise<void> {
+    const lockKey = `lock:select-winner:${giveawayId}`;
+    const lockClient = this.redisService.getClient();
+    const acquired = await lockClient.set(lockKey, '1', 'EX', SELECT_WINNER_LOCK_TTL_SEC, 'NX');
+    if (acquired !== 'OK') {
+      throw new BadRequestException('Выбор победителя уже выполняется. Подождите секунду.');
+    }
+
+    try {
+      await this.runLocked(giveawayId);
+    } finally {
+      // Снимаем лок не по ошибке — на всякий случай, основной guard это TTL.
+      await lockClient.del(lockKey).catch(() => undefined);
+    }
+  }
+
+  private async runLocked(giveawayId: string): Promise<void> {
     const giveaway = await this.prisma.giveaway.findUnique({
       where: { id: giveawayId },
       include: { streamer: true, rules: true },
@@ -39,13 +58,26 @@ export class SelectWinnerUseCase {
       throw new BadRequestException('Розыгрыш не найден');
     }
 
+    // Считаем сколько слотов уже занято: WON и REROLLED — занимают слот.
+    // BLOCKED — освобождает (стример может выбрать на его место нового, до общего лимита).
     const existingWinners = await this.prisma.winner.findMany({
       where: {
         giveawayId,
         status: { in: ['WON', 'REROLLED'] },
       },
-      select: { userId: true, twitchUserId: true },
+      select: { userId: true, twitchUserId: true, status: true },
     });
+    const wonCount = existingWinners.filter((w) => w.status === 'WON').length;
+    const winnersCount = giveaway.winnersCount ?? 1;
+
+    // Гард по лимиту. Нажали "Выбрать ещё", когда уже все слоты заняты — стоп.
+    // (Реролл попадает сюда уже после того, как старый записан REROLLED → освободил слот.)
+    if (wonCount >= winnersCount) {
+      throw new BadRequestException(
+        `Все ${winnersCount} победителей уже выбраны для этого розыгрыша.`,
+      );
+    }
+
     const excludeUserIds = existingWinners.map((w) => w.userId);
     const excludeTwitchUserIds = new Set(existingWinners.map((w) => w.twitchUserId));
 
@@ -115,17 +147,36 @@ export class SelectWinnerUseCase {
       twitchUsername: winner.twitchUsername,
     });
 
+    // Если добрали последний слот — фиксируем endedAt + статус ENDED, чтобы UI
+    // не ждал ручного клика «Завершить». Сам giveaway-таймер не трогаем — он
+    // просто отработает в холостую (no-op для уже завершённого).
+    const isLastSlot = wonCount + 1 >= winnersCount;
     await this.prisma.giveaway.update({
       where: { id: giveawayId },
-      data: { winnerSelectedAt: new Date() },
+      data: {
+        winnerSelectedAt: new Date(),
+        ...(isLastSlot
+          ? {
+              status: 'ENDED' as const,
+              endedAt: new Date(),
+            }
+          : {}),
+      },
     });
 
+    // Плоская форма payload — обратно совместима со старым фронтом, читавшим
+    // поля прямо у объекта winner (id, twitchUsername, ...). Новые поля
+    // wonCount/winnersCount добавлены прицепом и игнорируются старым клиентом.
     await this.redisService.publish(
       'giveaway:*',
       JSON.stringify({
         event: 'winner-selected',
         giveawayId,
-        payload: winnerRecord,
+        payload: {
+          ...winnerRecord,
+          wonCount: wonCount + 1,
+          winnersCount,
+        },
       }),
     );
   }

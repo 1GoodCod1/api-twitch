@@ -86,6 +86,7 @@ model Giveaway {
   description       String?
   duration          Int       // minutes
   status            GiveawayStatus @default(PENDING)
+  winnersCount      Int       @default(1)
   startedAt         DateTime?
   endedAt           DateTime?
   winnerSelectedAt  DateTime?
