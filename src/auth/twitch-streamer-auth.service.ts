@@ -51,17 +51,25 @@ export class TwitchStreamerAuthService {
     let streamer = await this.streamersService.findByTwitchChannelId(twitchUserId);
 
     const bypassAffiliate = isStreamerAffiliateBypassLogin(this.configService, profile.login);
-    const isEligibleBroadcaster =
-      profile.broadcaster_type === 'affiliate' ||
-      profile.broadcaster_type === 'partner' ||
-      bypassAffiliate;
+    const helixEligible =
+      profile.broadcaster_type === 'affiliate' || profile.broadcaster_type === 'partner';
+    let activityEligible = false;
+    if (
+      !this.isAdminTwitchId(twitchUserId) &&
+      !helixEligible &&
+      !bypassAffiliate
+    ) {
+      activityEligible =
+        await this.twitchService.isNonAffiliateAllowedByBroadcastActivity(twitchUserId);
+    }
+    const isEligibleBroadcaster = helixEligible || bypassAffiliate || activityEligible;
 
     /**
      * Проверяем каждый логин, не только первую регистрацию иначе зритель в Streamer-базе сохранит доступ навсегда.
      */
     if (!this.isAdminTwitchId(twitchUserId) && !isEligibleBroadcaster) {
       throw new UnauthorizedException(
-        'Вход как стример только для Twitch Affiliate/Partner или по списку админов (ADMIN_TWITCH_IDS). Зрителей — авторизация зрителя.',
+        'Вход как стример: Twitch Affiliate/Partner, админ (ADMIN_TWITCH_IDS), исключённые логины, либо эфир/VOD/клип свежие (STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS). Иначе — вход зрителя.',
       );
     }
 

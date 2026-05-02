@@ -189,9 +189,15 @@ export class ViewerAuthService {
         }
       }
       const helixOk = bt === 'affiliate' || bt === 'partner';
-      if (!helixOk && !isStreamerAffiliateBypassLogin(this.configService, viewer.twitchUsername)) {
-        return null;
+      const loginBypass = isStreamerAffiliateBypassLogin(this.configService, viewer.twitchUsername);
+      let allowPromote = helixOk || loginBypass;
+      if (!allowPromote) {
+        allowPromote = await this.twitchService.isNonAffiliateAllowedByBroadcastActivity(
+          viewer.twitchUserId.trim(),
+        );
       }
+      if (!allowPromote) return null;
+
       broadcasterType = helixOk && bt === 'partner' ? 'partner' : 'affiliate';
     }
 

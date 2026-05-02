@@ -111,8 +111,8 @@ export class StreamerJwtAuthService {
   }
 
   /**
-   * Админ (ADMIN_TWITCH_IDS) и обход по логину (STREAMER_AFFILIATE_BYPASS_LOGINS + встроенные) — всегда.
-   * Иначе — только Twitch Affiliate/Partner.
+   * Админ, обход по логину, свежая активность эфира/VOD/клипа (STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS) — всегда.
+   * Иначе — Twitch Affiliate/Partner.
    * Null от Helix трактуем как «нет данных» и не режем запросы при падении Twitch / без client credentials (деградация).
    */
   async assertEligibleForStreamerSession(streamer: Streamer): Promise<void> {
@@ -129,9 +129,13 @@ export class StreamerJwtAuthService {
       return;
     }
     if (bt !== 'affiliate' && bt !== 'partner') {
-      throw new UnauthorizedException(
-        'Twitch Affiliate or Partner required for streamer dashboard — use viewer sign-in.',
-      );
+      const okByActivity =
+        await this.twitchService.isNonAffiliateAllowedByBroadcastActivity(twitchId);
+      if (!okByActivity) {
+        throw new UnauthorizedException(
+          'Twitch Affiliate or Partner required for streamer dashboard — use viewer sign-in.',
+        );
+      }
     }
   }
 

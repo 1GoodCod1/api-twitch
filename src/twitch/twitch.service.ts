@@ -7,6 +7,8 @@ import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types
 const USER_BY_ID_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min — снижаем 429 от Twitch при повторных запросах статов
 /** Helix — до ста user_id за один запрос */
 const HELIX_BATCH_USER_IDS = 100;
+/** Кэш доказательств «ещё стримит» без Affiliate — не бить Twitch на каждом JwtStrategy вызове */
+const NON_AFFILIATE_BROADCAST_CACHE_MS = 120_000;
 /** Упрощённый снимок пользователя Helix (кэш и публичные методы). */
 export interface HelixUserSummary {
   id: string;
@@ -23,8 +25,86 @@ export class TwitchService implements OnModuleInit {
   private appAuthProvider: AppTokenAuthProvider | undefined;
   /** Кэш getUserById по userId, чтобы не дергать Twitch при каждой загрузке статов победителя */
   private userByIdCache = new Map<string, { user: HelixUserSummary; expiresAt: number }>();
+  /** Кэш: эфир / VOD / клип без Affiliate для JwtStrategy и OAuth */
+  private nonAffiliateBroadcastCache = new Map<string, { value: boolean; expiresAt: number }>();
 
   constructor(private configService: ConfigService) {}
+
+  private parseNonAffiliateBroadcastLookbackDays(): number | null {
+    const raw = this.configService.get<string>('STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS');
+    if (raw == null || `${raw}`.trim() === '') return null;
+    const n = parseInt(String(raw).trim(), 10);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n;
+  }
+
+  /**
+   * Пустой `broadcaster_type`: допуск «стримера без Affiliate», если включён
+   * `STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS`. Достаточно **любого одного** признака:
+   * сейчас идёт эфир, есть свежий архивный VOD (≤ N дней) или есть клип в том же окне дат (Helix app token).
+   */
+  async isNonAffiliateAllowedByBroadcastActivity(twitchBroadcasterUserId: string): Promise<boolean> {
+    const days = this.parseNonAffiliateBroadcastLookbackDays();
+    if (days == null) return false;
+
+    const id = twitchBroadcasterUserId.trim();
+    if (!id || !this.apiClient) return false;
+
+    const now = Date.now();
+    const hit = this.nonAffiliateBroadcastCache.get(id);
+    if (hit && hit.expiresAt > now) return hit.value;
+
+    const cutoffMs = now - days * 86_400_000;
+    let value = false;
+
+    const recentArchiveVod = async (): Promise<boolean> => {
+      try {
+        const { data } = await this.apiClient!.videos.getVideosByUser(id, { type: 'archive', limit: 1 });
+        const v = data[0];
+        if (!v) return false;
+        return Math.max(v.publishDate.getTime(), v.creationDate.getTime()) >= cutoffMs;
+      } catch {
+        return false;
+      }
+    };
+
+    const recentClip = async (): Promise<boolean> => {
+      try {
+        const startIso = new Date(cutoffMs).toISOString();
+        const endIso = new Date(now).toISOString();
+        const { data } = await this.apiClient!.clips.getClipsForBroadcaster(id, {
+          limit: 1,
+          startDate: startIso,
+          endDate: endIso,
+        });
+        return data.length > 0;
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      const stream = await this.apiClient.streams.getStreamByUserId(id);
+      if (stream != null) {
+        value = true;
+      } else {
+        // офлайн: достаточно VOD или клипа (не оба); эфир выше уже дал допуск
+        const [vodOk, clipOk] = await Promise.all([recentArchiveVod(), recentClip()]);
+        value = vodOk || clipOk;
+      }
+    } catch (err) {
+      this.logger.debug(
+        `nonAffiliate broadcast/clips evidence failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      value = false;
+    }
+
+    this.nonAffiliateBroadcastCache.set(id, {
+      value,
+      expiresAt: now + NON_AFFILIATE_BROADCAST_CACHE_MS,
+    });
+    return value;
+  }
 
   async onModuleInit() {
     const clientId = this.configService.get<string>('TWITCH_CLIENT_ID');
