@@ -11,6 +11,7 @@ import { TwitchService } from '../twitch/twitch.service.js';
 import { TwitchStreamerAuthService } from './twitch-streamer-auth.service.js';
 import { AuthSessionFlowService } from './auth-session-flow.service.js';
 import { RedisService } from '../redis/redis.service.js';
+import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
 const VIEWER_FOLLOWS_CACHE_KEY_PREFIX = 'viewer:follows:v1';
 
@@ -164,14 +165,6 @@ export class ViewerAuthService {
   } | null> {
     if (!viewer.accessToken?.trim() || !viewer.refreshToken?.trim()) return null;
 
-    const isAdmin = this.isAdminTwitchId(viewer.twitchUserId);
-    let broadcasterType: 'affiliate' | 'partner' | undefined;
-    if (!isAdmin) {
-      const bt = await this.twitchService.getBroadcasterTypeByHelixUserId(viewer.twitchUserId);
-      if (bt !== 'affiliate' && bt !== 'partner') return null;
-      broadcasterType = bt;
-    }
-
     let accessPlain: string;
     let refreshPlain: string;
     try {
@@ -179,6 +172,27 @@ export class ViewerAuthService {
       refreshPlain = this.cryptoService.decrypt(viewer.refreshToken);
     } catch {
       return null;
+    }
+
+    const isAdmin = this.isAdminTwitchId(viewer.twitchUserId);
+    let broadcasterType: 'affiliate' | 'partner' | undefined;
+    if (!isAdmin) {
+      let bt = await this.twitchService.getBroadcasterTypeByHelixUserId(viewer.twitchUserId);
+      /** `null` = app token/сеть/ошибка — не смешиваем со «зритель»; пробуем тот же Helix под OAuth-токеном входа. */
+      if (bt === null) {
+        const cur = await this.twitchService.getCurrentUser(accessPlain);
+        if (cur?.id === viewer.twitchUserId.trim()) {
+          bt =
+            cur.broadcaster_type === 'affiliate' || cur.broadcaster_type === 'partner'
+              ? cur.broadcaster_type
+              : '';
+        }
+      }
+      const helixOk = bt === 'affiliate' || bt === 'partner';
+      if (!helixOk && !isStreamerAffiliateBypassLogin(this.configService, viewer.twitchUsername)) {
+        return null;
+      }
+      broadcasterType = helixOk && bt === 'partner' ? 'partner' : 'affiliate';
     }
 
     const expiresIn = this.viewerTokenExpiresInSec(viewer);

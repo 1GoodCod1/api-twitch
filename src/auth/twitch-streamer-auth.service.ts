@@ -5,6 +5,7 @@ import { StreamersService } from '../streamers/streamers.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
 import type { TwitchOAuthTokens, TwitchProfile } from './types/twitch-oauth.types.js';
+import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
 @Injectable()
 export class TwitchStreamerAuthService {
@@ -49,8 +50,11 @@ export class TwitchStreamerAuthService {
 
     let streamer = await this.streamersService.findByTwitchChannelId(twitchUserId);
 
+    const bypassAffiliate = isStreamerAffiliateBypassLogin(this.configService, profile.login);
     const isEligibleBroadcaster =
-      profile.broadcaster_type === 'affiliate' || profile.broadcaster_type === 'partner';
+      profile.broadcaster_type === 'affiliate' ||
+      profile.broadcaster_type === 'partner' ||
+      bypassAffiliate;
 
     /**
      * Проверяем каждый логин, не только первую регистрацию иначе зритель в Streamer-базе сохранит доступ навсегда.

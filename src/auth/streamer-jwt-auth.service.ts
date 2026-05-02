@@ -7,6 +7,7 @@ import { StreamersService } from '../streamers/streamers.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
 import type { StreamerAccessJwtPayload } from './types/streamer-access-jwt.types.js';
 import { parseAccessTokenExpiry, parseRefreshTokenExpiry } from './constants.js';
+import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
 export interface RefreshTokenPayload {
   sub: string;
@@ -110,7 +111,8 @@ export class StreamerJwtAuthService {
   }
 
   /**
-   * Админ (ADMIN_TWITCH_IDS) допускается всегда. Иначе — только Twitch Affiliate/Partner.
+   * Админ (ADMIN_TWITCH_IDS) и обход по логину (STREAMER_AFFILIATE_BYPASS_LOGINS + встроенные) — всегда.
+   * Иначе — только Twitch Affiliate/Partner.
    * Null от Helix трактуем как «нет данных» и не режем запросы при падении Twitch / без client credentials (деградация).
    */
   async assertEligibleForStreamerSession(streamer: Streamer): Promise<void> {
@@ -119,6 +121,7 @@ export class StreamerJwtAuthService {
       throw new UnauthorizedException('Invalid streamer Twitch id');
     }
     if (this.isAdminTwitchId(twitchId)) return;
+    if (isStreamerAffiliateBypassLogin(this.configService, streamer.twitchUsername)) return;
 
     const bt = await this.getCachedBroadcasterType(twitchId);
     if (bt === null) {
