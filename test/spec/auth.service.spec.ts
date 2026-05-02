@@ -70,6 +70,8 @@ describe('AuthService (facade)', () => {
   it('login делегирует в StreamerJwtAuthService', async () => {
     streamerJwt.login.mockResolvedValue({
       access_token: 'jwt-token-123',
+      refresh_token: 'rt-token-123',
+      jti: 'session-uuid',
       streamer: {
         id: mockStreamer.id,
         twitchChannelId: mockStreamer.twitchChannelId,
@@ -78,7 +80,7 @@ describe('AuthService (facade)', () => {
         twitchAvatar: mockStreamer.twitchAvatar,
         profileImageUrl: undefined,
         displayName: mockStreamer.twitchChannelName ?? undefined,
-        role: 'STREAMER',
+        role: StreamerRole.STREAMER,
       },
     });
 

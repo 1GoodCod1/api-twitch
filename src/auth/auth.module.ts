@@ -1,4 +1,4 @@
-import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { JwtModule, JwtModuleOptions } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -14,10 +14,16 @@ import { OAuthExceptionFilter } from './filters/oauth-exception.filter.js';
 import { SessionService } from './services/session.service.js';
 import { SessionValidationService } from './services/session-validation.service.js';
 import { SessionGuard } from './guards/session.guard.js';
-import { CaptureInviteMiddleware } from './middleware/capture-invite.middleware.js';
+import { RefreshTokenGuard } from './guards/refresh-token.guard.js';
+import { ViewerAuthService } from './viewer-auth.service.js';
+import { TwitchViewerStrategy } from './strategies/twitch-viewer.strategy.js';
+import { ViewerJwtAuthGuard } from './guards/viewer-jwt-auth.guard.js';
+import { ViewerAuthController } from './viewer-auth.controller.js';
 import { StreamersModule } from '../streamers/streamers.module.js';
 import { TwitchModule } from '../twitch/twitch.module.js';
 import { RedisModule } from '../redis/redis.module.js';
+import { UsersModule } from '../users/users.module.js';
+import { CryptoModule } from '../common/crypto/crypto.module.js';
 
 @Module({
   imports: [
@@ -37,8 +43,10 @@ import { RedisModule } from '../redis/redis.module.js';
     StreamersModule,
     TwitchModule,
     RedisModule,
+    UsersModule,
+    CryptoModule,
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, ViewerAuthController],
   providers: [
     TwitchStreamerAuthService,
     StreamerJwtAuthService,
@@ -51,13 +59,11 @@ import { RedisModule } from '../redis/redis.module.js';
     SessionService,
     SessionValidationService,
     SessionGuard,
+    RefreshTokenGuard,
+    ViewerAuthService,
+    TwitchViewerStrategy,
+    ViewerJwtAuthGuard,
   ],
-  exports: [AuthService, JwtModule, SessionService, SessionGuard],
+  exports: [AuthService, JwtModule, SessionService, SessionGuard, RefreshTokenGuard, ViewerAuthService, ViewerJwtAuthGuard],
 })
-export class AuthModule implements NestModule {
-  configure(consumer: MiddlewareConsumer): void {
-    consumer
-      .apply(CaptureInviteMiddleware)
-      .forRoutes({ path: 'auth/twitch', method: RequestMethod.GET });
-  }
-}
+export class AuthModule {}

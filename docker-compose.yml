@@ -14,7 +14,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -59,6 +59,7 @@ services:
       REDIS_PORT: 6379
       REDIS_PASSWORD: ""
       TWITCH_REDIRECT_URI: ${TWITCH_REDIRECT_URI:-http://localhost:3000/auth/twitch/callback}
+      TWITCH_VIEWER_REDIRECT_URI: ${TWITCH_VIEWER_REDIRECT_URI:-http://localhost:3000/auth/viewer/twitch/callback}
       TWITCH_API_BASE_URL: https://api.twitch.tv/helix
     volumes:
       - .:/app

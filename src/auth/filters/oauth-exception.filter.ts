@@ -1,5 +1,5 @@
 import { ExceptionFilter, Catch, ArgumentsHost, Logger, UnauthorizedException } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -30,17 +30,28 @@ export class OAuthExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<Response>();
+    const req = ctx.getRequest<Request>();
     const frontendUrl = this.configService.get<string>('FRONTEND_URL') || 'http://localhost:3001';
     const isProd = this.configService.get<boolean>('app.isProd') ?? false;
+    const pathname = (req.path || req.originalUrl || '').toLowerCase();
+    const isViewerOAuth = pathname.includes('auth/viewer');
 
     if (exception instanceof UnauthorizedException) {
       const msg = getUnauthorizedMessage(exception);
       const lower = msg.toLowerCase();
       const code = lower.includes('invite') ? 'invite_required' : 'auth_failed';
       this.logger.warn(`OAuth → ${code}: ${msg || '(empty message)'}`);
-      let redirect = `${frontendUrl}/streamer/login?error=${code}`;
-      if (!isProd && msg) {
-        redirect += `&detail=${encodeURIComponent(msg.slice(0, 400))}`;
+      let redirect: string;
+      if (isViewerOAuth) {
+        redirect = `${frontendUrl}/?viewer_error=${code}`;
+        if (!isProd && msg) {
+          redirect += `&detail=${encodeURIComponent(msg.slice(0, 400))}`;
+        }
+      } else {
+        redirect = `${frontendUrl}/streamer/login?error=${code}`;
+        if (!isProd && msg) {
+          redirect += `&detail=${encodeURIComponent(msg.slice(0, 400))}`;
+        }
       }
       return res.redirect(redirect);
     }
@@ -86,6 +97,9 @@ export class OAuthExceptionFilter implements ExceptionFilter {
       }
     }
     const errorQuery = 'error=oauth_failed' + (hint ? `&hint=${encodeURIComponent(hint)}` : '');
-    return res.redirect(`${frontendUrl}/streamer/login?${errorQuery}`);
+    const fallback = isViewerOAuth
+      ? `${frontendUrl}/?viewer_error=oauth_failed` + (hint ? `&hint=${encodeURIComponent(hint)}` : '')
+      : `${frontendUrl}/streamer/login?${errorQuery}`;
+    return res.redirect(fallback);
   }
 }

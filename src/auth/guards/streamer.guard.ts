@@ -1,24 +1,53 @@
 import {
+
   Injectable,
+
   CanActivate,
+
   ExecutionContext,
+
   ForbiddenException,
+
 } from '@nestjs/common';
-import { JwtAuthGuard } from './jwt-auth.guard.js';
+
+import { StreamerRole } from '@prisma/client';
+
+
 
 /**
- * Guard для контроллеров стримера: требует валидный JWT (авторизованный стример).
- * Используется вместе с JwtAuthGuard: @UseGuards(JwtAuthGuard, StreamerGuard).
- * Гарантирует, что request.user — объект стримера (STREAMER или ADMIN).
+
+ * Маршруты стримерского приложения (отдельно от viewer OAuth/cookie).
+
+ * Используется с JwtAuthGuard: request.user загружается как Streamer с ролью STREAMER или ADMIN.
+
  */
+
 @Injectable()
+
 export class StreamerGuard implements CanActivate {
+
   canActivate(context: ExecutionContext): boolean {
+
     const request = context.switchToHttp().getRequest();
-    const user = request.user;
-    if (!user || !user.id) {
+
+    const user = request.user as { id?: unknown; role?: unknown } | undefined;
+
+    if (
+
+      !user?.id ||
+
+      (user.role !== StreamerRole.STREAMER && user.role !== StreamerRole.ADMIN)
+
+    ) {
+
       throw new ForbiddenException('Streamer access required');
+
     }
+
     return true;
+
   }
+
 }
+
+

@@ -18,6 +18,7 @@ import { AuthService } from './auth.service.js';
 import { AuthSessionFlowService } from './auth-session-flow.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { SessionGuard } from './guards/session.guard.js';
+import { RefreshTokenGuard } from './guards/refresh-token.guard.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
 import { OAuthExceptionFilter } from './filters/oauth-exception.filter.js';
 import { STREAMER_SESSION_COOKIE } from './constants.js';
@@ -66,12 +67,13 @@ export class AuthController {
       );
     }
     try {
-      const { accessToken, sessionMaxAgeSec } =
+      const { accessToken, refreshToken, atMaxAgeSec, rtMaxAgeSec } =
         await this.authSessionFlow.establishSessionAfterOAuth(streamer, {
           ip: getClientIp(req),
           userAgent: req.headers['user-agent'] || 'Unknown',
         });
-      this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, sessionMaxAgeSec);
+      this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, atMaxAgeSec);
+      this.authSessionFlow.applyRefreshCookie(res, refreshToken, rtMaxAgeSec);
       const origin = req.cookies?.['oauth_origin'];
       res.clearCookie('oauth_origin', { path: '/' });
       if (origin === 'admin') {
@@ -102,15 +104,16 @@ export class AuthController {
   }
 
   @Post('refresh')
-  @UseGuards(JwtAuthGuard, SessionGuard)
+  @UseGuards(RefreshTokenGuard)
   async refreshToken(@Req() req: Request, @Res() res: Response) {
     if (!req.user) {
       throw new UnauthorizedException();
     }
     const streamer = req.user as Streamer;
-    const { streamer: payload, accessToken, sessionMaxAgeSec } =
+    const { streamer: payload, accessToken, refreshToken, atMaxAgeSec, rtMaxAgeSec } =
       await this.authSessionFlow.rotateSession(req, streamer);
-    this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, sessionMaxAgeSec);
+    this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, atMaxAgeSec);
+    this.authSessionFlow.applyRefreshCookie(res, refreshToken, rtMaxAgeSec);
     return res.status(200).json({ streamer: payload });
   }
 

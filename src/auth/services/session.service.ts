@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../../redis/redis.service.js';
 import { SessionValidationService, SecurityLevel } from './session-validation.service.js';
-import { parseJwtExpiresToSeconds } from '../constants.js';
+import { parseRefreshTokenExpiry } from '../constants.js';
 import { createHash } from 'crypto';
 
 export interface SessionFingerprint {
@@ -34,7 +34,7 @@ export class SessionService {
     private validationService: SessionValidationService,
     configService: ConfigService,
   ) {
-    this.sessionTtlSec = parseJwtExpiresToSeconds(configService.get<string>('JWT_EXPIRES_IN'));
+    this.sessionTtlSec = parseRefreshTokenExpiry(configService.get<string>('RT_EXPIRES_IN'));
   }
 
   /**

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { Streamer } from '@prisma/client';
 import { SessionService } from './services/session.service.js';
 import { StreamerJwtAuthService } from './streamer-jwt-auth.service.js';
-import { STREAMER_SESSION_COOKIE, parseJwtExpiresToSeconds } from './constants.js';
+import { STREAMER_SESSION_COOKIE, STREAMER_REFRESH_COOKIE } from './constants.js';
 import { getClientIp } from './utils/auth-http.util.js';
 
 @Injectable()
@@ -40,34 +40,46 @@ export class AuthSessionFlowService {
   async establishSessionAfterOAuth(
     streamer: Streamer,
     ctx: { ip: string; userAgent: string },
-  ): Promise<{ accessToken: string; sessionMaxAgeSec: number }> {
+  ): Promise<{ accessToken: string; refreshToken: string; atMaxAgeSec: number; rtMaxAgeSec: number }> {
     const sessionId = randomUUID();
     const loginResult = await this.streamerJwt.login(streamer, sessionId);
     await this.sessionService.createSession(sessionId, streamer.id, ctx.ip, ctx.userAgent);
-    const sessionMaxAgeSec = parseJwtExpiresToSeconds(
-      this.configService.get<string>('JWT_EXPIRES_IN'),
-    );
-    return { accessToken: loginResult.access_token, sessionMaxAgeSec };
+    return {
+      accessToken: loginResult.access_token,
+      refreshToken: loginResult.refresh_token,
+      atMaxAgeSec: this.streamerJwt.getAtMaxAgeSec(),
+      rtMaxAgeSec: this.streamerJwt.getRtMaxAgeSec(),
+    };
   }
 
-  applyStreamerSessionCookie(
-    res: Response,
-    accessToken: string,
-    sessionMaxAgeSec: number,
-  ): void {
+  applyStreamerSessionCookie(res: Response, accessToken: string, atMaxAgeSec: number): void {
     const isProduction = this.isProduction();
     res.cookie(STREAMER_SESSION_COOKIE, accessToken, {
       httpOnly: true,
       secure: isProduction,
       sameSite: isProduction ? 'strict' : 'lax',
       path: '/',
-      maxAge: sessionMaxAgeSec * 1000,
+      maxAge: atMaxAgeSec * 1000,
+    });
+  }
+
+  applyRefreshCookie(res: Response, refreshToken: string, rtMaxAgeSec: number): void {
+    const isProduction = this.isProduction();
+    res.cookie(STREAMER_REFRESH_COOKIE, refreshToken, {
+      httpOnly: true,
+      secure: isProduction,
+      sameSite: isProduction ? 'strict' : 'lax',
+      path: '/auth/refresh',
+      maxAge: rtMaxAgeSec * 1000,
     });
   }
 
   async logoutAndClearCookie(req: Request, res: Response): Promise<void> {
     try {
-      const token = req.cookies?.[STREAMER_SESSION_COOKIE];
+      // Пробуем получить jti из RT (основной источник при logout), fallback — AT
+      const rtToken = req.cookies?.[STREAMER_REFRESH_COOKIE];
+      const atToken = req.cookies?.[STREAMER_SESSION_COOKIE];
+      const token = rtToken || atToken;
       if (token) {
         const claims = this.streamerJwt.decodeSessionClaims(token);
         if (claims) {
@@ -78,14 +90,18 @@ export class AuthSessionFlowService {
       // игнорируем, cookie всё равно очистим
     }
     res.clearCookie(STREAMER_SESSION_COOKIE, { path: '/' });
+    res.clearCookie(STREAMER_REFRESH_COOKIE, { path: '/auth/refresh' });
   }
 
   async rotateSession(req: Request, streamer: Streamer): Promise<{
     streamer: Awaited<ReturnType<StreamerJwtAuthService['login']>>['streamer'];
     accessToken: string;
-    sessionMaxAgeSec: number;
+    refreshToken: string;
+    atMaxAgeSec: number;
+    rtMaxAgeSec: number;
   }> {
-    const oldToken = req.cookies?.[STREAMER_SESSION_COOKIE];
+    // Старый jti берём из RT cookie
+    const oldToken = req.cookies?.[STREAMER_REFRESH_COOKIE] ?? req.cookies?.[STREAMER_SESSION_COOKIE];
     const oldClaims = this.streamerJwt.decodeSessionClaims(oldToken);
     const oldSessionId = oldClaims?.jti;
 
@@ -100,13 +116,12 @@ export class AuthSessionFlowService {
       await this.sessionService.terminateSession(oldSessionId, streamer.id);
     }
 
-    const sessionMaxAgeSec = parseJwtExpiresToSeconds(
-      this.configService.get<string>('JWT_EXPIRES_IN'),
-    );
     return {
       streamer: loginResult.streamer,
       accessToken: loginResult.access_token,
-      sessionMaxAgeSec,
+      refreshToken: loginResult.refresh_token,
+      atMaxAgeSec: this.streamerJwt.getAtMaxAgeSec(),
+      rtMaxAgeSec: this.streamerJwt.getRtMaxAgeSec(),
     };
   }
 

@@ -23,6 +23,7 @@ interface TwitchProfile {
     display_name: string;
     email?: string;
     profile_image_url?: string;
+    broadcaster_type?: '' | 'affiliate' | 'partner';
   };
 }
 
@@ -87,6 +88,7 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
           display_name: user.display_name,
           email: user.email,
           profile_image_url: user.profile_image_url,
+          broadcaster_type: user.broadcaster_type,
         },
       };
       
@@ -121,6 +123,7 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
         display_name: profile.displayName,
         email: profile.email,
         profile_image_url: profile._json?.profile_image_url,
+        broadcaster_type: profile._json?.broadcaster_type,
       };
 
       const expiresIn =
@@ -134,18 +137,10 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
         expires_in: expiresIn,
       };
 
-      const session = req.session as unknown as { inviteToken?: string } | undefined;
-      const inviteToken = typeof session?.inviteToken === 'string' ? session.inviteToken : undefined;
-
       const streamer = await this.authService.validateTwitchStreamer(
         twitchProfile,
         tokens,
-        { inviteToken },
       );
-
-      if (session?.inviteToken) {
-        delete session.inviteToken;
-      }
 
       return {
         ...streamer,

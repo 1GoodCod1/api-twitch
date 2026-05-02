@@ -431,7 +431,49 @@ export class GiveawaysService implements OnModuleInit {
   }
 
   async delete(id: string, streamerId: string): Promise<void> {
-    await this.findOne(id, streamerId);
+    const giveaway = await this.prisma.giveaway.findUnique({
+      where: { id },
+      include: {
+        streamer: true,
+        _count: { select: { winners: true } },
+      },
+    });
+
+    if (!giveaway) {
+      throw new NotFoundException(`Giveaway with ID ${id} not found`);
+    }
+    if (giveaway.streamerId !== streamerId) {
+      throw new ForbiddenException('You do not have access to this giveaway');
+    }
+
+    if (giveaway.status === GiveawayStatus.ENDED) {
+      throw new BadRequestException('Нельзя удалить завершённый розыгрыш');
+    }
+
+    if (giveaway._count.winners > 0) {
+      throw new BadRequestException(
+        'Нельзя удалить розыгрыш, по которому уже выбран победитель. Завершите розыгрыш кнопкой «Завершить».',
+      );
+    }
+
+    this.timerManager.cancel(id);
+
+    if (giveaway.status === GiveawayStatus.ACTIVE) {
+      await this.redisService.publish(
+        'giveaway:events',
+        JSON.stringify({
+          event: 'giveaway-ended',
+          giveawayId: id,
+          streamerId: giveaway.streamerId,
+        }),
+      );
+    }
+
+    await this.rulesEngine.invalidateRulesCache(id).catch(() => {});
+
+    const redis = this.redisService.getClient();
+    await redis.del(`giveaway:lock:${id}`, `giveaway:lock:${id}:ending`);
+
     await this.prisma.giveaway.delete({
       where: { id },
     });

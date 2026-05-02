@@ -4,7 +4,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 
 /**
  * Контроллер для мониторинга производительности системы.
- * JSON-эндпоинты защищены JwtAuthGuard, /metrics — Prometheus scrape
+ * JSON-эндпоинты защищены JwtAuthGuard, /metrics/prom — Prometheus scrape
  * (должен быть доступен монитору, защищается на уровне сети / reverse proxy).
  */
 @Controller('monitoring')

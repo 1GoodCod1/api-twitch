@@ -21,9 +21,8 @@ export class AuthService {
   validateTwitchStreamer(
     profile: TwitchProfile,
     tokens: TwitchOAuthTokens,
-    opts: { inviteToken?: string } = {},
   ) {
-    return this.twitchStreamerAuth.validateTwitchStreamer(profile, tokens, opts);
+    return this.twitchStreamerAuth.validateTwitchStreamer(profile, tokens);
   }
 
   decryptAccessToken(encrypted: string | null | undefined) {
