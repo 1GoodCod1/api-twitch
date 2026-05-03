@@ -303,8 +303,8 @@ export class PublicService {
     });
   }
 
-  async getTwitchUserFollows(username: string, limit = 100) {
-    const cacheKey = `twitch:follows:${username}:${limit}`;
+  async getTwitchUserFollows(username: string) {
+    const cacheKey = `twitch:follows:full:${username}`;
     const cached = await this.redisService.get(cacheKey);
     if (cached) {
       try {
@@ -314,7 +314,7 @@ export class PublicService {
       }
     }
 
-    const follows = await this.twitchGraphqlService.getUserFollowsByLogin(username, limit);
+    const follows = await this.twitchGraphqlService.getUserFollowsByLogin(username);
     if (!follows) {
       throw new NotFoundException(`Follows for user "${username}" not found or failed to fetch`);
     }

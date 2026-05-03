@@ -34,6 +34,7 @@ export interface TwitchGqlUser {
 export interface TwitchGqlFollowEdge {
   node: TwitchGqlUser;
   followedAt: string;
+  cursor: string;
 }
 
 export interface TwitchGqlFollowsResponse {
@@ -177,74 +178,102 @@ export class TwitchGraphqlService {
   }
 
   /**
-   * Получает список подписок (follows) пользователя по его ID
+   * Получает список подписок (follows) пользователя по его ID (все страницы)
    */
-  async getUserFollows(userId: string, limit = 100): Promise<TwitchGqlFollowsResponse | null> {
-    const payload = [
-      {
-        operationName: 'FollowingList',
-        variables: { 
-          id: userId,
-          limit,
-          order: 'DESC'
-        },
-        query: `query FollowingList($id: ID!, $limit: Int, $order: SortOrder) {
-          user(id: $id) {
-            follows(first: $limit, order: $order) {
-              edges {
-                node {
-                  id
-                  login
-                  displayName
-                  profileImageURL(width: 300)
-                  stream {
-                    id
-                    title
-                    type
-                    viewersCount
-                    createdAt
-                    game {
-                      name
-                    }
-                  }
+  async getUserFollows(userId: string): Promise<TwitchGqlFollowsResponse | null> {
+    const allEdges: TwitchGqlFollowEdge[] = [];
+    let hasNextPage = true;
+    let cursor: string | null = null;
+    const MAX_PAGES = 25; // Безопасный лимит: 25 страниц по 100 = 2500 подписок
+    let pageCount = 0;
+
+    const query = `query FollowingList($id: ID!, $limit: Int, $cursor: Cursor) {
+      user(id: $id) {
+        follows(first: $limit, after: $cursor) {
+          edges {
+            node {
+              id
+              login
+              displayName
+              profileImageURL(width: 300)
+              stream {
+                id
+                title
+                type
+                viewersCount
+                createdAt
+                game {
+                  name
                 }
-                followedAt
-              }
-              pageInfo {
-                hasNextPage
               }
             }
+            followedAt
+            cursor
           }
-        }`
+          pageInfo {
+            hasNextPage
+          }
+        }
       }
-    ];
+    }`;
 
     try {
-      const response = await firstValueFrom(
-        this.httpService.post(this.GQL_ENDPOINT, payload, { headers: this.headers })
-      );
-      const follows = response.data?.[0]?.data?.user?.follows;
-      return follows ?? null;
+      while (hasNextPage && pageCount < MAX_PAGES) {
+        const payload = [
+          {
+            operationName: 'FollowingList',
+            variables: { 
+              id: userId,
+              limit: 100,
+              cursor: cursor
+            },
+            query
+          }
+        ];
+
+        const response = await firstValueFrom(
+          this.httpService.post(this.GQL_ENDPOINT, payload, { headers: this.headers })
+        );
+
+        const follows = response.data?.[0]?.data?.user?.follows;
+        if (!follows || !follows.edges) break;
+
+        allEdges.push(...follows.edges);
+        hasNextPage = follows.pageInfo?.hasNextPage || false;
+        
+        if (hasNextPage && follows.edges.length > 0) {
+          cursor = follows.edges[follows.edges.length - 1].cursor;
+        } else {
+          hasNextPage = false;
+        }
+        
+        pageCount++;
+      }
+
+      return {
+        edges: allEdges,
+        pageInfo: { hasNextPage: false } // Мы уже собрали всё
+      };
     } catch (error) {
       const status = (error as { response?: { status?: number } })?.response?.status;
       this.logger.warn(
         `GQL getUserFollows("${userId}"): HTTP ${status ?? 'unknown'} — ${error instanceof Error ? error.message : String(error)}`,
       );
-      return null;
+      return allEdges.length > 0 ? { edges: allEdges, pageInfo: { hasNextPage: false } } : null;
     }
   }
 
   /**
    * Комплексный метод: получает список подписок пользователя по его логину
    */
-  async getUserFollowsByLogin(login: string, limit = 100): Promise<TwitchGqlFollowsResponse | null> {
+  async getUserFollowsByLogin(login: string): Promise<TwitchGqlFollowsResponse | null> {
     const userId = await this.getUserIdByLogin(login);
     if (!userId) {
       this.logger.warn(`User ${login} not found via GraphQL`);
       return null;
     }
 
-    return this.getUserFollows(userId, limit);
+    return this.getUserFollows(userId);
   }
 
   /**

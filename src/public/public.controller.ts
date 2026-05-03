@@ -44,10 +44,8 @@ export class PublicController {
   @UsePipes(new ValidationPipe({ transform: true }))
   async getTwitchUserFollows(
     @Param() params: TwitchUsernameParamDto,
-    @Query('limit') limit?: string,
   ) {
-    const parsedLimit = limit ? parseInt(limit, 10) : 100;
-    return this.publicService.getTwitchUserFollows(params.username, parsedLimit);
+    return this.publicService.getTwitchUserFollows(params.username);
   }
 
   @Get('twitch/search')
