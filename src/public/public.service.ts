@@ -329,10 +329,11 @@ export class PublicService {
     const cached = await this.redisService.getClient().get(cacheKey);
     if (cached) return JSON.parse(cached);
 
+    const adminIds = (process.env.ADMIN_TWITCH_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const [usersCount, giveawaysCount, streamersCount] = await Promise.all([
-      this.prisma.user.count(),
+      this.prisma.user.count({ where: adminIds.length ? { twitchUserId: { notIn: adminIds } } : undefined }),
       this.prisma.giveaway.count(),
-      this.prisma.streamer.count(),
+      this.prisma.streamer.count({ where: adminIds.length ? { twitchChannelId: { notIn: adminIds } } : undefined }),
     ]);
 
     const result = { usersCount, giveawaysCount, streamersCount };
