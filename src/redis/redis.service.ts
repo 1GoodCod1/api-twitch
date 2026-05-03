@@ -17,6 +17,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     this.client = new Redis(redisConfig);
     this.subscriber = new Redis(redisConfig);
     this.publisher = new Redis(redisConfig);
+    
+    // Предотвращаем падение процесса при ошибках подключения (unhandled error event)
+    const handleError = (clientName: string) => (err: any) => {
+      this.logger.error(`Redis client [${clientName}] error: ${err.message}`);
+    };
+
+    this.client.on('error', handleError('client'));
+    this.subscriber.on('error', handleError('subscriber'));
+    this.publisher.on('error', handleError('publisher'));
+
     this.luaScriptLoader = getLuaScriptLoader();
   }
 
@@ -60,14 +70,21 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
-    await Promise.all([
-      this.client.ping(),
-      this.subscriber.ping(),
-      this.publisher.ping(),
-    ]);
+    try {
+      await Promise.all([
+        this.client.ping(),
+        this.subscriber.ping(),
+        this.publisher.ping(),
+      ]);
 
-    // Загружаем и регистрируем Lua-скрипты
-    await this.luaScriptLoader.registerScripts(this.client);
+      // Загружаем и регистрируем Lua-скрипты
+      await this.luaScriptLoader.registerScripts(this.client);
+      this.logger.log('Redis initialized and Lua scripts registered');
+    } catch (err) {
+      this.logger.warn(
+        `Redis initialization failed (but app will start): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   async onModuleDestroy() {

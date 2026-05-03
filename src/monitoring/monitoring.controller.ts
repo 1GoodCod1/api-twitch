@@ -70,7 +70,6 @@ export class MonitoringController {
    * Health check endpoint
    */
   @Get('health')
-  @UseGuards(JwtAuthGuard)
   async getHealth() {
     const lastMetrics = this.metricsService.getLastMetrics();
     

@@ -1,6 +1,5 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { WinnersService } from './winners.service.js';
-import { WinnerFollowsService } from './winner-follows.service.js';
 import { WinnersController } from './winners.controller.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { RedisModule } from '../redis/redis.module.js';
@@ -21,7 +20,7 @@ import { StreamerBlockedUsersModule } from '../streamer-blocked-users/streamer-b
     forwardRef(() => GiveawayWinnersModule),
   ],
   controllers: [WinnersController],
-  providers: [WinnersService, WinnerFollowsService],
+  providers: [WinnersService],
   exports: [WinnersService],
 })
 export class WinnersModule {}

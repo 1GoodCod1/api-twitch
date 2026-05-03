@@ -8,6 +8,7 @@ import { ChannelPointsRedemptionService } from './channel-points-redemption.serv
 import type { ChannelPointsRedemptionEventV1 } from './channel-points.types.js';
 
 const EVENT_SUB_POINTS_TYPE = 'channel.channel_points_custom_reward_redemption.add';
+const EVENT_SUB_STREAM_OFFLINE_TYPE = 'stream.offline';
 /** Twitch рекомендует отклонять сообщения старше 10 минут. */
 const EVENT_SUB_MAX_AGE_MS = 10 * 60 * 1000;
 /** TTL для дедупа messageId — чуть больше окна свежести. */
@@ -114,10 +115,71 @@ export class ChannelPointsEventSubService {
           );
         }
       }
+
+      if (sub?.type === EVENT_SUB_STREAM_OFFLINE_TYPE) {
+        const ev = body.event as { broadcaster_user_id?: string } | undefined;
+        if (ev?.broadcaster_user_id) {
+          void this.redisService
+            .publish('stream:offline', ev.broadcaster_user_id)
+            .catch((err: unknown) =>
+              this.logger.warn(`stream.offline publish: ${err instanceof Error ? err.message : String(err)}`),
+            );
+        }
+      }
+
       return { status: 200, body: '' };
     }
 
     return { status: 200, body: '' };
+  }
+
+  async ensureStreamOfflineSubscription(streamerId: string): Promise<void> {
+    const callbackUrl = this.getCallbackUrl();
+    const secret = this.getWebhookSecret();
+    const clientId = this.configService.get<string>('TWITCH_CLIENT_ID');
+    if (!callbackUrl || !secret || secret.length < 10 || !clientId) return;
+
+    const streamer = await this.prisma.streamer.findUnique({ where: { id: streamerId } });
+    if (!streamer) return;
+
+    const broadcasterId = streamer.twitchChannelId;
+    const dedupeKey = `eventsub:stream_offline:${broadcasterId}`;
+    if (await this.redisService.get(dedupeKey) === '1') return;
+
+    const accessToken = this.cryptoService.decrypt(streamer.accessToken);
+    const listed = await this.fetchAllSubscriptions(accessToken, clientId);
+    const exists = listed.some(
+      (s) =>
+        s.type === EVENT_SUB_STREAM_OFFLINE_TYPE &&
+        s.condition?.broadcaster_user_id === broadcasterId &&
+        (s.transport as { callback?: string } | undefined)?.callback === callbackUrl,
+    );
+    if (exists) {
+      await this.redisService.set(dedupeKey, '1', 7 * 24 * 60 * 60);
+      return;
+    }
+
+    const res = await fetch('https://api.twitch.tv/helix/eventsub/subscriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Client-Id': clientId,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        type: EVENT_SUB_STREAM_OFFLINE_TYPE,
+        version: '1',
+        condition: { broadcaster_user_id: broadcasterId },
+        transport: { method: 'webhook', callback: callbackUrl, secret },
+      }),
+    });
+
+    if (res.ok || res.status === 409) {
+      await this.redisService.set(dedupeKey, '1', 7 * 24 * 60 * 60);
+      this.logger.log(`EventSub: подписка stream.offline для broadcaster ${broadcasterId}`);
+    } else {
+      this.logger.warn(`EventSub stream.offline create ${res.status}: ${await res.text()}`);
+    }
   }
 
   async ensurePointsRedemptionSubscription(streamerId: string): Promise<void> {

@@ -29,8 +29,8 @@ export function registerProcessHandlers(app: NestExpressApplication): void {
     }
   };
 
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM', 0));
+  process.on('SIGINT', () => void shutdown('SIGINT', 0));
 
   process.on('unhandledRejection', (reason: unknown) => {
     const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);

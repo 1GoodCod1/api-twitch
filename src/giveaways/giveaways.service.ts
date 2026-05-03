@@ -30,6 +30,20 @@ export class GiveawaysService implements OnModuleInit {
     this.timerManager.setOnExpiredCallback((id, streamerId) =>
       this.end(id, streamerId).then(() => {}),
     );
+    void this.redisService.subscribe('stream:offline', (twitchChannelId) => {
+      void this.endAllActiveForChannel(twitchChannelId).catch((err: unknown) =>
+        this.logger.warn(`stream:offline handler: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    });
+  }
+
+  async endAllActiveForChannel(twitchChannelId: string): Promise<void> {
+    const streamer = await this.prisma.streamer.findUnique({ where: { twitchChannelId } });
+    if (!streamer) return;
+    const { ended } = await this.endAllActive(streamer.id);
+    if (ended > 0) {
+      this.logger.log(`stream.offline: завершено ${ended} розыгрышей для канала ${twitchChannelId}`);
+    }
   }
 
   async create(streamerId: string, createDto: CreateGiveawayDto): Promise<Giveaway> {
@@ -272,6 +286,10 @@ export class GiveawaysService implements OnModuleInit {
             ),
           );
       }
+
+      void this.channelPointsEventSub.ensureStreamOfflineSubscription(updated.streamerId).catch((err: unknown) =>
+        this.logger.warn(`EventSub stream.offline: ${err instanceof Error ? err.message : String(err)}`),
+      );
 
       if (withTimer && endedAt) {
         this.timerManager.scheduleEnd(id, streamerId, endedAt, () =>

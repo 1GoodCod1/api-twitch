@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { Logger } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service.js';
 import { TwitchService, type HelixUserSummary } from '../twitch/twitch.service.js';
+import { TwitchGraphqlService, type TwitchGqlBadge } from '../twitch/twitch-graphql.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
 import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types.js';
 
@@ -28,51 +30,73 @@ export interface TwitchUserStats {
   participationCount?: number;
   winCount?: number;
   messageCount?: number;
+  badges?: TwitchGqlBadge[];
 }
 
 @Injectable()
 export class PublicService {
+  private readonly logger = new Logger(PublicService.name);
+
   constructor(
     private prisma: PrismaService,
     private redisService: RedisService,
     private twitchService: TwitchService,
+    private twitchGraphqlService: TwitchGraphqlService,
     private cryptoService: CryptoService,
   ) {}
 
   async findTwitchUserByUsername(username: string): Promise<HelixUserSummary> {
+    // Сначала пробуем через GraphQL (не требует токена приложения, обходит Cloudflare с новыми заголовками)
     try {
-      const appAccessToken = await this.getAppAccessToken();
-      if (!appAccessToken) {
-        throw new NotFoundException(
-          'Twitch app token not available. Check TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in backend/.env. ' +
-          'Get credentials at: https://dev.twitch.tv/console/apps'
-        );
+      const gqlUser = await this.twitchGraphqlService.getUserByLogin(username);
+      if (gqlUser) {
+        return {
+          id: gqlUser.id,
+          login: gqlUser.login,
+          display_name: gqlUser.displayName,
+          profile_image_url: gqlUser.profileImageURL,
+          created_at: gqlUser.createdAt,
+          followersCount: gqlUser.followersCount,
+          followingCount: gqlUser.followingCount,
+        };
       }
-      const twitchUser = await this.twitchService.getUserByUsername(username, appAccessToken);
-      
-      if (!twitchUser) {
-        throw new NotFoundException(`Twitch user with username "${username}" not found`);
-      }
+    } catch (error) {
+      this.logger.debug(`GraphQL search failed for ${username}, falling back to Helix: ${error}`);
+    }
 
+    // Если GQL не сработал — пробуем официальный Helix (нужны Client ID/Secret в .env)
+    const appAccessToken = await this.getAppAccessToken();
+    if (!appAccessToken) {
+      throw new ServiceUnavailableException(
+        'Twitch API not configured and GraphQL search failed. Check .env or Twitch availability.',
+      );
+    }
+
+    try {
+      const twitchUser = await this.twitchService.getUserByUsername(username, appAccessToken);
+      if (!twitchUser) {
+        throw new NotFoundException(`Twitch user "${username}" not found`);
+      }
       return twitchUser;
     } catch (error: unknown) {
-      if (error instanceof NotFoundException) throw error;
-      const msg = error instanceof Error ? error.message : String(error);
-      const status =
-        error && typeof error === 'object' && 'response' in error
-          ? (error as { response?: { status?: number; data?: { message?: string } } }).response?.status
+      if (error instanceof NotFoundException || error instanceof ServiceUnavailableException) throw error;
+
+      const statusCode =
+        error && typeof error === 'object' && 'statusCode' in error
+          ? (error as { statusCode: number }).statusCode
           : undefined;
-      const dataMsg =
-        error && typeof error === 'object' && 'response' in error
-          ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
-          : undefined;
-      if (status === 401 || msg.includes('401')) {
-        throw new NotFoundException(
-          'Twitch API authentication failed. Check TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in backend/.env. ' +
-          'Get credentials at: https://dev.twitch.tv/console/apps'
+
+      if (statusCode === 401 || statusCode === 403) {
+        throw new ServiceUnavailableException(
+          'Twitch API authentication failed. Check TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env.',
         );
       }
-      throw new NotFoundException(`Failed to find Twitch user: ${msg || dataMsg || 'Unknown error'}`);
+      if (statusCode === 429) {
+        throw new ServiceUnavailableException('Twitch API rate limit exceeded. Try again later.');
+      }
+
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new ServiceUnavailableException(`Twitch API error: ${msg}`);
     }
   }
 
@@ -87,14 +111,26 @@ export class PublicService {
       }
     }
 
+    let twitchUser: HelixUserSummary | null = null;
     const appAccessToken = await this.getAppAccessToken();
-    if (!appAccessToken) {
-      throw new ServiceUnavailableException(
-        'Twitch app token not available. Set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in backend/.env (https://dev.twitch.tv/console/apps).'
-      );
+
+    // Пытаемся получить базу пользователя через GQL (быстрее и без токена)
+    const gqlUser = await this.twitchGraphqlService.getUserById(twitchUserId);
+    if (gqlUser) {
+      twitchUser = {
+        id: gqlUser.id,
+        login: gqlUser.login,
+        display_name: gqlUser.displayName,
+        profile_image_url: gqlUser.profileImageURL,
+        created_at: gqlUser.createdAt,
+        followersCount: gqlUser.followersCount,
+        followingCount: gqlUser.followingCount,
+      };
+    } else if (appAccessToken) {
+      // Фолбэк на Helix если есть токен
+      twitchUser = await this.twitchService.getUserById(twitchUserId, appAccessToken);
     }
 
-    const twitchUser = await this.twitchService.getUserById(twitchUserId, appAccessToken);
     if (!twitchUser) {
       throw new NotFoundException(`Twitch user with ID "${twitchUserId}" not found`);
     }
@@ -176,12 +212,26 @@ export class PublicService {
     }
     const winFrequency = participationCount > 0 ? winCount / participationCount : 0;
 
+    let badges: TwitchGqlBadge[] = [];
+    if (streamerChannelId) {
+      const streamer = await this.prisma.streamer.findUnique({
+        where: { twitchChannelId: streamerChannelId },
+        select: { twitchUsername: true },
+      });
+      if (streamer) {
+        // Используем ID пользователя вместо логина для большей надежности в GQL
+        badges = await this.twitchGraphqlService.getUserBadges(twitchUser.id, streamer.twitchUsername);
+      }
+    }
+
     const result: TwitchUserStats = {
       id: twitchUser.id,
       username: twitchUser.login,
       displayName: twitchUser.display_name,
       avatar: twitchUser.profile_image_url,
       accountAgeDays: accountAge,
+      followingCount: twitchUser.followingCount,
+      followersCount: twitchUser.followersCount,
       ...(created_at && { createdAt: new Date(created_at) }),
       followage,
       followedAt,
@@ -190,6 +240,7 @@ export class PublicService {
       participationCount,
       winCount,
       messageCount,
+      badges: badges || [],
     };
     await this.redisService.set(cacheKey, JSON.stringify(result), STATS_CACHE_TTL_SEC);
     return result;
@@ -250,6 +301,42 @@ export class PublicService {
         createdAt: 'desc',
       },
     });
+  }
+
+  async getTwitchUserFollows(username: string, limit = 100) {
+    const cacheKey = `twitch:follows:${username}:${limit}`;
+    const cached = await this.redisService.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached);
+      } catch {
+        // ignore
+      }
+    }
+
+    const follows = await this.twitchGraphqlService.getUserFollowsByLogin(username, limit);
+    if (!follows) {
+      throw new NotFoundException(`Follows for user "${username}" not found or failed to fetch`);
+    }
+
+    // Кэшируем на 5 минут, так как список подписок меняется редко
+    await this.redisService.set(cacheKey, JSON.stringify(follows), 300);
+    return follows;
+  }
+
+  async getGlobalStats() {
+    const [usersCount, giveawaysCount, streamersCount] = await Promise.all([
+      this.prisma.user.count(),
+      this.prisma.giveaway.count(),
+      this.prisma.streamer.count(),
+    ]);
+
+    return {
+      usersCount,
+      giveawaysCount,
+      streamersCount,
+      accuracy: 98,
+    };
   }
 
   private async getAppAccessToken(): Promise<string | null> {

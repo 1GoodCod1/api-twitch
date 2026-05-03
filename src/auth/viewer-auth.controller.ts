@@ -93,14 +93,6 @@ export class ViewerAuthController {
     return req.user;
   }
 
-  /** Отслеживаемые каналы (Helix); требуется user:read:follows и перелогин после добавления scope. */
-  @Get('follows')
-  @UseGuards(ViewerJwtAuthGuard)
-  async getFollows(@Req() req: Request) {
-    if (!req.user?.id) throw new UnauthorizedException();
-    return this.viewerAuthService.getViewerFollowedChannels(req.user.id);
-  }
-
   @Post('logout')
   async logout(@Res() res: Response) {
     this.viewerAuthService.clearViewerSessionCookie(res);

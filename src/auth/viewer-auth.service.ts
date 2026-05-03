@@ -13,29 +13,6 @@ import { AuthSessionFlowService } from './auth-session-flow.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
-const VIEWER_FOLLOWS_CACHE_KEY_PREFIX = 'viewer:follows:v1';
-
-/** TTL кэша сборки карточек Follow (Helix не отдаёт публично чужой список — кэшируем ответ нашего backend). */
-const DEFAULT_VIEWER_FOLLOWS_CACHE_TTL_SEC = 120;
-
-/** Каналы, которые пользователь следует на Twitch (Helix Follow); метаданные — из публичного Helix. */
-export type ViewerFollowRow = {
-  broadcasterId: string;
-  broadcasterName: string;
-  broadcasterLogin: string;
-  followedAt: string;
-  profileImageUrl?: string | null;
-  /** Сумма фолловеров канала, если Twitch отдал `total` (часто нужен moderator OAuth). */
-  followerTotal?: number;
-  /** null = офлайн; объект = сейчас в эфире. */
-  live?: null | {
-    viewerCount: number;
-    title: string;
-    startedAt: string;
-    gameName?: string;
-  };
-};
-
 export interface ViewerJwtPayload {
   sub: string;
   twitchUserId: string;
@@ -108,31 +85,7 @@ export class ViewerAuthService {
       });
     }
 
-    void this.invalidateViewerFollowsCache(profile.id.trim());
-
     return user;
-  }
-
-  private viewerFollowsCacheKey(twitchUserId: string): string {
-    return `${VIEWER_FOLLOWS_CACHE_KEY_PREFIX}:${twitchUserId.trim()}`;
-  }
-
-  private viewerFollowsCacheTtlSec(): number {
-    const raw = this.configService.get<string>('VIEWER_FOLLOWS_CACHE_TTL_SEC');
-    const n = raw != null && raw.trim() !== '' ? parseInt(raw.trim(), 10) : NaN;
-    if (Number.isFinite(n) && n >= 30 && n <= 3600) return n;
-    return DEFAULT_VIEWER_FOLLOWS_CACHE_TTL_SEC;
-  }
-
-  /** Сброс кэша списка follow после OAuth / когда нужно освежить данные без ожидания TTL. */
-  async invalidateViewerFollowsCache(twitchUserId: string): Promise<void> {
-    const id = twitchUserId.trim();
-    if (!id) return;
-    try {
-      await this.redisService.del(this.viewerFollowsCacheKey(id));
-    } catch {
-      // Redis недоступен — некритично
-    }
   }
 
   private isAdminTwitchId(twitchChannelId: string): boolean {
@@ -229,106 +182,6 @@ export class ViewerAuthService {
       };
     } catch {
       return null;
-    }
-  }
-
-  /** Список отслеживаемых каналов (scope user:read:follows). */
-  async getViewerFollowedChannels(viewerDbId: string): Promise<{
-    follows: ViewerFollowRow[];
-    total: number;
-    /** Нужно перелогиниться после добавления scope в приложение Twitch. */
-    needsFollowScopeConsent: boolean;
-    hint?: string;
-  }> {
-    const user = await this.usersService.findById(viewerDbId);
-    if (!user?.accessToken) {
-      throw new UnauthorizedException();
-    }
-
-    const scopeStr = user.scopes ?? '';
-    const hasFollowScope =
-      scopeStr.includes('user:read:follows');
-
-    if (!hasFollowScope) {
-      return {
-        follows: [],
-        total: 0,
-        needsFollowScopeConsent: true,
-        hint: 'Выйдите из аккаунта и войдите снова через Twitch — подтвердите доступ к списку отслеживаемых каналов.',
-      };
-    }
-
-    const cacheKey = this.viewerFollowsCacheKey(user.twitchUserId);
-    try {
-      const cached = await this.redisService.get(cacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached) as {
-          follows?: ViewerFollowRow[];
-          total?: number;
-        };
-        if (Array.isArray(parsed.follows) && typeof parsed.total === 'number') {
-          return {
-            follows: parsed.follows,
-            total: parsed.total,
-            needsFollowScopeConsent: false,
-          };
-        }
-      }
-    } catch {
-      // битый кэш или Redis — идём в Helix
-    }
-
-    try {
-      const plainAt = this.cryptoService.decrypt(user.accessToken);
-      const followsRaw = await this.twitchService.getFollowings(user.twitchUserId, plainAt);
-      const ids = [...new Set(followsRaw.map((f) => f.broadcasterId))];
-
-      const [cardMap, followerTotals] = await Promise.all([
-        this.twitchService.getFollowedChannelCardData(ids, plainAt),
-        this.twitchService.getChannelFollowerTotalsBestEffort(ids),
-      ]);
-
-      const follows: ViewerFollowRow[] = followsRaw.map((f) => {
-        const card = cardMap.get(f.broadcasterId);
-        const total = followerTotals.get(f.broadcasterId);
-        const avatar = (card?.profileImageUrl || '').trim();
-
-        const row: ViewerFollowRow = {
-          broadcasterId: f.broadcasterId,
-          broadcasterName: f.broadcasterName,
-          broadcasterLogin: f.broadcasterLogin,
-          followedAt: f.followedAt,
-          profileImageUrl: avatar || null,
-          live: card?.live ?? null,
-        };
-        if (total !== undefined) row.followerTotal = total;
-        return row;
-      });
-
-      const payload = {
-        follows,
-        total: follows.length,
-        needsFollowScopeConsent: false,
-      };
-
-      try {
-        await this.redisService.set(
-          cacheKey,
-          JSON.stringify({ follows: payload.follows, total: payload.total }),
-          this.viewerFollowsCacheTtlSec(),
-        );
-      } catch {
-        // не сохранили кэш — ответ клиенту всё равно валиден
-      }
-
-      return payload;
-    } catch {
-      return {
-        follows: [],
-        total: 0,
-        needsFollowScopeConsent: false,
-        hint: 'Не удалось загрузить список каналов. Выйдите и войдите снова или попробуйте позже.',
-      };
     }
   }
 

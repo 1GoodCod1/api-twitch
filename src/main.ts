@@ -10,6 +10,7 @@ import { resolveAppSecrets } from './bootstrap/resolve-app-secrets.js';
 import { resolveCorsOrigins } from './bootstrap/resolve-cors-origins.js';
 import { setupExpressMiddleware } from './bootstrap/setup-express-middleware.js';
 import { setupTrustProxy } from './bootstrap/setup-trust-proxy.js';
+import { RedisIoAdapter } from './websocket/redis-io.adapter.js';
 
 async function bootstrap(): Promise<void> {
   const startedAt = Date.now();
@@ -49,6 +50,10 @@ async function bootstrap(): Promise<void> {
 
   app.enableShutdownHooks();
   registerProcessHandlers(app);
+
+  const redisIoAdapter = new RedisIoAdapter(app, config);
+  await redisIoAdapter.connectToRedis();
+  app.useWebSocketAdapter(redisIoAdapter);
 
   await app.listen(port);
 

@@ -4,7 +4,6 @@ import { StreamerGuard } from '../auth/guards/streamer.guard.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { WinnersService } from './winners.service.js';
 import { StreamersService } from '../streamers/streamers.service.js';
-import { WinnerFollowsService } from './winner-follows.service.js';
 import type { Streamer } from '@prisma/client';
 import { SelectWinnerUseCase } from '../giveaway-winners/select-winner.use-case.js';
 
@@ -14,7 +13,6 @@ export class WinnersController {
   constructor(
     private winnersService: WinnersService,
     private streamersService: StreamersService,
-    private winnerFollowsService: WinnerFollowsService,
     private selectWinnerUseCase: SelectWinnerUseCase,
   ) {}
 
@@ -44,11 +42,6 @@ export class WinnersController {
   ) {
     const take = limit ? Math.min(100, Math.max(1, parseInt(limit, 10))) : 50;
     return this.winnersService.getWinnerRecentMessages(id, take, streamer.id);
-  }
-
-  @Get(':id/follows')
-  async getWinnerFollows(@CurrentUser() streamer: Streamer, @Param('id', ParseUUIDPipe) id: string) {
-    return this.winnerFollowsService.getFollowsForWinner(id, streamer.id);
   }
 
   @Get(':id')

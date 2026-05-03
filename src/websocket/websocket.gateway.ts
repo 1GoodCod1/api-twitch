@@ -67,10 +67,6 @@ export class WebsocketGateway
   private giveawayWildcardCallback?: (message: string) => void;
   private giveawayEventsCallback?: (message: string) => void;
 
-  /** Клиенты Redis для Socket.IO adapter (горизонтальное масштабирование). Отдельные от giveaway pub/sub. */
-  private adapterPubClient?: Redis;
-  private adapterSubClient?: Redis;
-
   constructor(
     private redisService: RedisService,
     private jwtService: JwtService,
@@ -80,18 +76,6 @@ export class WebsocketGateway
   ) {}
 
   async afterInit(server: Server) {
-    // Подключаем Redis adapter для горизонтального масштабирования Socket.IO.
-    // Благодаря этому несколько инстансов API могут обмениваться событиями
-    // между WebSocket комнатами через Redis pub/sub.
-    try {
-      this.adapterPubClient = this.redisService.getPublisher().duplicate();
-      this.adapterSubClient = this.redisService.getPublisher().duplicate();
-      server.adapter(createAdapter(this.adapterPubClient, this.adapterSubClient));
-      this.logger.log('Socket.IO Redis adapter attached (horizontal scaling enabled)');
-    } catch (err) {
-      this.logger.error('Failed to attach Socket.IO Redis adapter', err as Error);
-    }
-
     this.logger.log('WebSocket Gateway initialized');
     // Запускаем таймер для батчинга
     this.participantBatchTimer = setInterval(
@@ -118,18 +102,6 @@ export class WebsocketGateway
     
     // Очищаем буфер
     this.participantJoinedBuffer.clear();
-
-    // Закрываем соединения Redis adapter
-    const adapterClients = [this.adapterPubClient, this.adapterSubClient].filter(
-      (c): c is Redis => !!c,
-    );
-    await Promise.all(
-      adapterClients.map((c) =>
-        c.quit().catch((err) => this.logger.warn(`Redis adapter quit error: ${err}`)),
-      ),
-    );
-    this.adapterPubClient = undefined;
-    this.adapterSubClient = undefined;
   }
 
   private getTokenFromHandshake(client: Socket): string | undefined {

@@ -1,7 +1,7 @@
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiClient } from '@twurple/api';
-import { AppTokenAuthProvider, AccessToken, type AuthProvider } from '@twurple/auth';
+import { AppTokenAuthProvider, StaticAuthProvider } from '@twurple/auth';
 import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types.js';
 
 const USER_BY_ID_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min — снижаем 429 от Twitch при повторных запросах статов
@@ -16,19 +16,58 @@ export interface HelixUserSummary {
   display_name: string;
   profile_image_url?: string;
   created_at?: string;
+  followersCount?: number;
+  followingCount?: number;
 }
+
+/** Максимальный размер каждого кэша (уникальных userId). */
+const CACHE_MAX_SIZE = 10_000;
+/** Интервал очистки просроченных записей. */
+const CACHE_GC_INTERVAL_MS = 10 * 60 * 1000;
+/** TTL кэша ApiClient по токену — чуть меньше срока жизни Twitch user-token (4 ч). */
+const USER_CLIENT_CACHE_TTL_MS = 3.5 * 60 * 60 * 1000;
+/** Максимум одновременно кэшированных ApiClient (по числу активных стримеров). */
+const USER_CLIENT_CACHE_MAX = 500;
 
 @Injectable()
 export class TwitchService implements OnModuleInit {
   private readonly logger = new Logger(TwitchService.name);
   private apiClient: ApiClient | undefined;
   private appAuthProvider: AppTokenAuthProvider | undefined;
-  /** Кэш getUserById по userId, чтобы не дергать Twitch при каждой загрузке статов победителя */
   private userByIdCache = new Map<string, { user: HelixUserSummary; expiresAt: number }>();
-  /** Кэш: эфир / VOD / клип без Affiliate для JwtStrategy и OAuth */
   private nonAffiliateBroadcastCache = new Map<string, { value: boolean; expiresAt: number }>();
+  private userApiClientCache = new Map<string, { client: ApiClient; expiresAt: number }>();
+  private cacheGcTimer: NodeJS.Timeout | undefined;
 
   constructor(private configService: ConfigService) {}
+
+  private purgeCaches(): void {
+    const now = Date.now();
+    for (const [k, v] of this.userByIdCache) {
+      if (v.expiresAt <= now) this.userByIdCache.delete(k);
+    }
+    for (const [k, v] of this.nonAffiliateBroadcastCache) {
+      if (v.expiresAt <= now) this.nonAffiliateBroadcastCache.delete(k);
+    }
+    for (const [k, v] of this.userApiClientCache) {
+      if (v.expiresAt <= now) this.userApiClientCache.delete(k);
+    }
+    // Если после GC кэш всё ещё большой — удаляем самые старые записи (LRU-lite)
+    for (const [cache, max] of [
+      [this.userByIdCache, CACHE_MAX_SIZE],
+      [this.nonAffiliateBroadcastCache, CACHE_MAX_SIZE],
+      [this.userApiClientCache, USER_CLIENT_CACHE_MAX],
+    ] as [Map<string, unknown>, number][]) {
+      if (cache.size > max) {
+        const overflow = cache.size - max;
+        let i = 0;
+        for (const k of cache.keys()) {
+          if (i++ >= overflow) break;
+          cache.delete(k);
+        }
+      }
+    }
+  }
 
   private parseNonAffiliateBroadcastLookbackDays(): number | null {
     const raw = this.configService.get<string>('STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS');
@@ -107,6 +146,8 @@ export class TwitchService implements OnModuleInit {
   }
 
   async onModuleInit() {
+    this.cacheGcTimer = setInterval(() => this.purgeCaches(), CACHE_GC_INTERVAL_MS).unref();
+
     const clientId = this.configService.get<string>('TWITCH_CLIENT_ID');
     const clientSecret = this.configService.get<string>('TWITCH_CLIENT_SECRET');
 
@@ -121,64 +162,15 @@ export class TwitchService implements OnModuleInit {
     this.logger.log('Twitch API Client initialized with @twurple');
   }
 
-  /**
-   * Создать ApiClient с пользовательским access token
-   */
   private createUserApiClient(accessToken: string): ApiClient {
-    const clientId = this.configService.get<string>('TWITCH_CLIENT_ID');
-    
-    // Создаем StaticAuthProvider для пользовательского токена
-    const authProvider = {
-      clientId,
-      getAccessTokenForUser: async () => {
-        return {
-          accessToken,
-          refreshToken: null,
-          expiresIn: null,
-          obtainmentTimestamp: Date.now(),
-          scope: [],
-        } as AccessToken;
-      },
-      getAccessTokenForIntent: async () => {
-        return {
-          accessToken,
-          refreshToken: null,
-          expiresIn: null,
-          obtainmentTimestamp: Date.now(),
-          scope: [],
-        } as AccessToken;
-      },
-      clientSecret: undefined,
-      refreshAccessTokenForIntent: async () => {
-        return {
-          accessToken,
-          refreshToken: null,
-          expiresIn: null,
-          obtainmentTimestamp: Date.now(),
-          scope: [],
-        } as AccessToken;
-      },
-      refreshAccessTokenForUser: async () => {
-        return {
-          accessToken,
-          refreshToken: null,
-          expiresIn: null,
-          obtainmentTimestamp: Date.now(),
-          scope: [],
-        } as AccessToken;
-      },
-      getAnyAccessToken: async () => {
-        return {
-          accessToken,
-          refreshToken: null,
-          expiresIn: null,
-          obtainmentTimestamp: Date.now(),
-          scope: [],
-        } as AccessToken;
-      },
-    };
+    const now = Date.now();
+    const cached = this.userApiClientCache.get(accessToken);
+    if (cached && cached.expiresAt > now) return cached.client;
 
-    return new ApiClient({ authProvider: authProvider as unknown as AuthProvider });
+    const clientId = this.configService.get<string>('TWITCH_CLIENT_ID')!;
+    const client = new ApiClient({ authProvider: new StaticAuthProvider(clientId, accessToken) });
+    this.userApiClientCache.set(accessToken, { client, expiresAt: now + USER_CLIENT_CACHE_TTL_MS });
+    return client;
   }
 
   /**
@@ -315,21 +307,31 @@ export class TwitchService implements OnModuleInit {
 
   async getUserByUsername(username: string, accessToken: string = '') {
     if (!accessToken && !this.apiClient) return null;
+    const client = accessToken ? this.createUserApiClient(accessToken) : this.apiClient;
+    if (!client) return null;
     try {
-      const client = accessToken ? this.createUserApiClient(accessToken) : this.apiClient;
-      if (!client) return null;
       const user = await client.users.getUserByName(username);
-      
       if (!user) return null;
-      
       return {
         id: user.id,
         login: user.name,
         display_name: user.displayName,
         profile_image_url: user.profilePictureUrl,
       };
-    } catch {
-      return null;
+    } catch (err) {
+      // @twurple бросает ApiResponseError с statusCode при HTTP-ошибках.
+      // 404 / пустой ответ — пользователь не существует, возвращаем null.
+      // Всё остальное (401, 429, 5xx) пробрасываем, чтобы caller мог отличить
+      // «не найден» от «API недоступен».
+      const status =
+        err && typeof err === 'object' && 'statusCode' in err
+          ? (err as { statusCode: number }).statusCode
+          : undefined;
+      if (status === 404) return null;
+      this.logger.warn(
+        `getUserByUsername("${username}"): Twitch API error ${status ?? 'unknown'} — ${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw err;
     }
   }
 
@@ -364,6 +366,9 @@ export class TwitchService implements OnModuleInit {
    * Получить ВСЕ user-id подписчиков канала батчем (Helix пагинация 100/стр).
    * Один вызов раз в 10 мин дешевле, чем N per-user проверок на 50k+ зрителей.
    */
+  /** Максимум читаемых подписчиков за один вызов — защита от unbounded пагинации на больших каналах. */
+  private static readonly SUBSCRIBER_FETCH_LIMIT = 50_000;
+
   async getChannelSubscriberIds(channelId: string, accessToken: string): Promise<string[]> {
     try {
       const userClient = this.createUserApiClient(accessToken);
@@ -371,6 +376,10 @@ export class TwitchService implements OnModuleInit {
       const paginator = userClient.subscriptions.getSubscriptionsPaginated(channelId);
       for await (const sub of paginator) {
         ids.push(sub.userId);
+        if (ids.length >= TwitchService.SUBSCRIBER_FETCH_LIMIT) {
+          this.logger.warn(`getChannelSubscriberIds: hit ${TwitchService.SUBSCRIBER_FETCH_LIMIT} limit for channel ${channelId}`);
+          break;
+        }
       }
       return ids;
     } catch (error) {
@@ -424,157 +433,6 @@ export class TwitchService implements OnModuleInit {
     }
   }
 
-  private chunkUniqueUserIds(ids: string[], size: number): string[][] {
-    const uniq = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
-    const buckets: string[][] = [];
-    for (let i = 0; i < uniq.length; i += size) buckets.push(uniq.slice(i, i + size));
-    return buckets;
-  }
-
-  /**
-   * Аватары каналов и активные трансляции для UI карточек фоллов.
-   * По умолчанию app token; при его отсутствии или ошибке запрос дополняется user token зрителя.
-   */
-  async getFollowedChannelCardData(
-    broadcasterIds: string[],
-    viewerAccessToken?: string,
-  ): Promise<
-    Map<
-      string,
-      {
-        profileImageUrl: string;
-        live: null | {
-          viewerCount: number;
-          title: string;
-          startedAt: string;
-          gameName?: string;
-        };
-      }
-    >
-  > {
-    const map = new Map<
-      string,
-      {
-        profileImageUrl: string;
-        live: null | {
-          viewerCount: number;
-          title: string;
-          startedAt: string;
-          gameName?: string;
-        };
-      }
-    >();
-
-    const trimmedToken = viewerAccessToken?.trim() || '';
-
-    /** App и при необходимости user — по очереди, пока Chunk не успешно прочитается из Helix. */
-    const helixClients: ApiClient[] = [];
-    if (this.apiClient) helixClients.push(this.apiClient);
-    if (trimmedToken) {
-      helixClients.push(this.createUserApiClient(trimmedToken));
-    }
-    if (helixClients.length === 0 || broadcasterIds.length === 0) return map;
-
-    for (const part of this.chunkUniqueUserIds(broadcasterIds, HELIX_BATCH_USER_IDS)) {
-      let loaded = false;
-      for (const client of helixClients) {
-        try {
-          const users = await client.users.getUsersByIds(part);
-          for (const u of users) {
-            const pic = (u.profilePictureUrl || '').trim();
-            const prev = map.get(u.id);
-            map.set(u.id, {
-              profileImageUrl: pic || prev?.profileImageUrl || '',
-              live: prev?.live ?? null,
-            });
-          }
-          loaded = true;
-          break;
-        } catch (err) {
-          this.logger.warn(
-            `getFollowedChannelCardData(users): ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      if (!loaded) {
-        this.logger.warn(`getFollowedChannelCardData(users): failed for chunk (${part.length} ids)`);
-      }
-    }
-
-    for (const part of this.chunkUniqueUserIds(broadcasterIds, HELIX_BATCH_USER_IDS)) {
-      let loadedStreams = false;
-      for (const client of helixClients) {
-        try {
-          const streams = await client.streams.getStreamsByUserIds(part);
-          for (const s of streams) {
-            const uid = s.userId;
-            const row = map.get(uid) ?? { profileImageUrl: '', live: null };
-            row.live = {
-              viewerCount: s.viewers,
-              title: s.title ?? '',
-              startedAt: s.startDate.toISOString(),
-              gameName: (s.gameName || '').trim() || undefined,
-            };
-            map.set(uid, row);
-          }
-          loadedStreams = true;
-          break;
-        } catch (err) {
-          this.logger.warn(
-            `getFollowedChannelCardData(streams): ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      if (!loadedStreams) {
-        this.logger.warn(
-          `getFollowedChannelCardData(streams): failed for chunk (${part.length} broadcaster ids)`,
-        );
-      }
-    }
-
-    return map;
-  }
-
-  /**
-   * Сумма фолловеров канала (`total` в Helix `channels/followers`), если авторизация проходит (часто — только у модератора/вещателя).
-   */
-  async getChannelFollowerTotalsBestEffort(broadcasterIds: string[]): Promise<Map<string, number>> {
-    const out = new Map<string, number>();
-    const token = await this.getAppAccessToken();
-    const clientId = this.configService.get<string>('TWITCH_CLIENT_ID');
-    if (!token || !clientId || broadcasterIds.length === 0) return out;
-
-    const baseRaw = this.configService.get<string>('TWITCH_API_BASE_URL') ?? 'https://api.twitch.tv/helix';
-    const helixBase = baseRaw.replace(/\/$/, '');
-
-    const uniq = [...new Set(broadcasterIds.map((id) => id.trim()).filter(Boolean))];
-    const CONCURRENCY = 8;
-
-    for (let i = 0; i < uniq.length; i += CONCURRENCY) {
-      const slice = uniq.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        slice.map(async (broadcasterId) => {
-          try {
-            const url = `${helixBase}/channels/followers?broadcaster_id=${encodeURIComponent(broadcasterId)}&first=1`;
-            const res = await fetch(url, {
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Client-Id': clientId,
-              },
-            });
-            if (!res.ok) return;
-            const body = (await res.json()) as { total?: number };
-            if (typeof body.total === 'number') out.set(broadcasterId, body.total);
-          } catch {
-            // Twitch обычно требует user token с moderator:read:followers
-          }
-        }),
-      );
-    }
-
-    return out;
-  }
-
   /**
    * Проверить, идёт ли стрим у пользователя (broadcaster).
    */
@@ -606,35 +464,6 @@ export class TwitchService implements OnModuleInit {
       };
     } catch {
       return null;
-    }
-  }
-
-  /**
-   * Получить список каналов, на которые подписан пользователь (requires user:read:follows scope).
-   */
-  async getFollowings(userId: string, accessToken: string): Promise<Array<{
-    broadcasterId: string;
-    broadcasterName: string;
-    broadcasterLogin: string;
-    profileImageUrl?: string;
-    followedAt: string;
-    isLive?: boolean;
-    viewerCount?: number;
-  }>> {
-    try {
-      const userClient = this.createUserApiClient(accessToken);
-      const follows = await userClient.channels.getFollowedChannelsPaginated(userId).getAll();
-      return follows.map((f) => ({
-        broadcasterId: f.broadcasterId,
-        broadcasterName: f.broadcasterDisplayName,
-        broadcasterLogin: f.broadcasterName,
-        followedAt: f.followDate.toISOString(),
-      }));
-    } catch (err) {
-      this.logger.warn(
-        `getFollowings(${userId}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-      throw err instanceof Error ? err : new Error(String(err));
     }
   }
 

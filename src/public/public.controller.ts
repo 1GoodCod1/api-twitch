@@ -14,6 +14,11 @@ export class PublicController {
     private winnersService: WinnersService,
   ) {}
 
+  @Get('stats')
+  async getGlobalStats() {
+    return this.publicService.getGlobalStats();
+  }
+
   @Get('giveaways/active')
   async getActiveGiveaways() {
     return this.publicService.getActiveGiveaways();
@@ -33,6 +38,16 @@ export class PublicController {
   @UsePipes(new ValidationPipe({ transform: true }))
   async findTwitchUser(@Param() params: TwitchUsernameParamDto) {
     return this.publicService.findTwitchUserByUsername(params.username);
+  }
+
+  @Get('twitch/user/:username/follows')
+  @UsePipes(new ValidationPipe({ transform: true }))
+  async getTwitchUserFollows(
+    @Param() params: TwitchUsernameParamDto,
+    @Query('limit') limit?: string,
+  ) {
+    const parsedLimit = limit ? parseInt(limit, 10) : 100;
+    return this.publicService.getTwitchUserFollows(params.username, parsedLimit);
   }
 
   @Get('twitch/search')

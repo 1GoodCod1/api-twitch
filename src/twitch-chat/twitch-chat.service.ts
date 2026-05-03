@@ -9,8 +9,6 @@ import type { ChatMessageEvent } from './chat-message-event.types.js';
 
 export type { ChatMessageEvent } from './chat-message-event.types.js';
 
-// TODO(prod): при офлайне стримера — завершать активные розыгрыши и снимать регистрацию канала (unregisterGiveaway).
-
 /**
  * Оркестратор: жизненный цикл, Bull worker, публичные методы для остального приложения.
  * Логика разнесена по GiveawayChatRuntimeService, ChatMessageArchiveService, Redis listener, Processor.

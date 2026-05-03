@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { ConfigModule } from '@nestjs/config';
 import { TwitchService } from './twitch.service.js';
+import { TwitchGraphqlService } from './twitch-graphql.service.js';
 
 @Module({
   imports: [
@@ -11,7 +12,7 @@ import { TwitchService } from './twitch.service.js';
     }),
     ConfigModule,
   ],
-  providers: [TwitchService],
-  exports: [TwitchService],
+  providers: [TwitchService, TwitchGraphqlService],
+  exports: [TwitchService, TwitchGraphqlService],
 })
 export class TwitchModule {}
