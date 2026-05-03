@@ -325,20 +325,18 @@ export class PublicService {
   }
 
   async getGlobalStats() {
-    const cacheKey = 'public:global_stats';
-    const cached = await this.redisService.getClient().get(cacheKey);
-    if (cached) return JSON.parse(cached);
-
-    const adminIds = (process.env.ADMIN_TWITCH_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const [usersCount, giveawaysCount, streamersCount] = await Promise.all([
-      this.prisma.user.count({ where: adminIds.length ? { twitchUserId: { notIn: adminIds } } : undefined }),
+      this.prisma.user.count(),
       this.prisma.giveaway.count(),
-      this.prisma.streamer.count({ where: adminIds.length ? { twitchChannelId: { notIn: adminIds } } : undefined }),
+      this.prisma.streamer.count(),
     ]);
 
-    const result = { usersCount, giveawaysCount, streamersCount };
-    await this.redisService.set(cacheKey, JSON.stringify(result), 60);
-    return result;
+    return {
+      usersCount,
+      giveawaysCount,
+      streamersCount,
+      accuracy: 98,
+    };
   }
 
   private async getAppAccessToken(): Promise<string | null> {
