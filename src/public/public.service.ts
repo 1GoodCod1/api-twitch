@@ -325,18 +325,19 @@ export class PublicService {
   }
 
   async getGlobalStats() {
+    const cacheKey = 'public:global_stats';
+    const cached = await this.redisService.getClient().get(cacheKey);
+    if (cached) return JSON.parse(cached);
+
     const [usersCount, giveawaysCount, streamersCount] = await Promise.all([
       this.prisma.user.count(),
       this.prisma.giveaway.count(),
       this.prisma.streamer.count(),
     ]);
 
-    return {
-      usersCount,
-      giveawaysCount,
-      streamersCount,
-      accuracy: 98,
-    };
+    const result = { usersCount, giveawaysCount, streamersCount };
+    await this.redisService.set(cacheKey, JSON.stringify(result), 60);
+    return result;
   }
 
   private async getAppAccessToken(): Promise<string | null> {
