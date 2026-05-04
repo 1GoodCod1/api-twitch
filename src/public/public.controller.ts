@@ -40,12 +40,10 @@ export class PublicController {
     return this.publicService.findTwitchUserByUsername(params.username);
   }
 
-  @Get('twitch/user/:username/follows')
-  @UsePipes(new ValidationPipe({ transform: true }))
-  async getTwitchUserFollows(
-    @Param() params: TwitchUsernameParamDto,
-  ) {
-    return this.publicService.getTwitchUserFollows(params.username);
+  @Get('twitch/user/by-id/:userId/follows')
+  async getTwitchUserFollows(@Param('userId') userId: string) {
+    if (!userId?.trim()) throw new BadRequestException('userId is required');
+    return this.publicService.getTwitchUserFollows(userId.trim());
   }
 
   @Get('twitch/search')

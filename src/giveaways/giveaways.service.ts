@@ -37,6 +37,25 @@ export class GiveawaysService implements OnModuleInit {
     });
   }
 
+  /**
+   * Розыгрыш создан из Extension: в БД уже выставлены startedAt + endedAt —
+   * регистрируем тот же in-memory таймер и recovery, что при обычном start().
+   */
+  registerScheduledEnd(giveawayId: string, streamerId: string, endedAt: Date): void {
+    const delayMs = endedAt.getTime() - Date.now();
+    if (delayMs <= 0) return;
+    this.timerManager.cancel(giveawayId);
+    this.timerManager.scheduleEnd(giveawayId, streamerId, endedAt, () =>
+      this.end(giveawayId, streamerId).then(() => {}),
+    );
+    const lockKey = `giveaway:lock:${giveawayId}`;
+    void this.redisService.expire(lockKey, Math.max(1, Math.ceil(delayMs / 1000)));
+  }
+
+  cancelScheduledEnd(giveawayId: string): void {
+    this.timerManager.cancel(giveawayId);
+  }
+
   async endAllActiveForChannel(twitchChannelId: string): Promise<void> {
     const streamer = await this.prisma.streamer.findUnique({ where: { twitchChannelId } });
     if (!streamer) return;

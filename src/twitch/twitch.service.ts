@@ -4,12 +4,10 @@ import { ApiClient } from '@twurple/api';
 import { AppTokenAuthProvider, StaticAuthProvider } from '@twurple/auth';
 import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types.js';
 
-const USER_BY_ID_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min — снижаем 429 от Twitch при повторных запросах статов
-/** Helix — до ста user_id за один запрос */
+const USER_BY_ID_CACHE_TTL_MS = 5 * 60 * 1000; 
 const HELIX_BATCH_USER_IDS = 100;
-/** Кэш доказательств «ещё стримит» без Affiliate — не бить Twitch на каждом JwtStrategy вызове */
 const NON_AFFILIATE_BROADCAST_CACHE_MS = 120_000;
-/** Упрощённый снимок пользователя Helix (кэш и публичные методы). */
+
 export interface HelixUserSummary {
   id: string;
   login: string;
@@ -20,13 +18,9 @@ export interface HelixUserSummary {
   followingCount?: number;
 }
 
-/** Максимальный размер каждого кэша (уникальных userId). */
 const CACHE_MAX_SIZE = 10_000;
-/** Интервал очистки просроченных записей. */
 const CACHE_GC_INTERVAL_MS = 10 * 60 * 1000;
-/** TTL кэша ApiClient по токену — чуть меньше срока жизни Twitch user-token (4 ч). */
 const USER_CLIENT_CACHE_TTL_MS = 3.5 * 60 * 60 * 1000;
-/** Максимум одновременно кэшированных ApiClient (по числу активных стримеров). */
 const USER_CLIENT_CACHE_MAX = 500;
 
 @Injectable()
@@ -127,7 +121,6 @@ export class TwitchService implements OnModuleInit {
       if (stream != null) {
         value = true;
       } else {
-        // офлайн: достаточно VOD или клипа (не оба); эфир выше уже дал допуск
         const [vodOk, clipOk] = await Promise.all([recentArchiveVod(), recentClip()]);
         value = vodOk || clipOk;
       }
@@ -216,7 +209,7 @@ export class TwitchService implements OnModuleInit {
         id,
         login: user.name,
         display_name: user.displayName,
-        email: undefined, // Email не доступен через HelixUser, получается через OAuth
+        email: undefined,
         profile_image_url: user.profilePictureUrl,
         broadcaster_type: user.broadcasterType,
       };
@@ -240,7 +233,7 @@ export class TwitchService implements OnModuleInit {
         id,
         login: user.name,
         display_name: user.displayName,
-        email: undefined, // Email доступен только через OAuth, не через getUserById
+        email: undefined,
         profile_image_url: user.profilePictureUrl,
       };
     } catch {
@@ -248,14 +241,13 @@ export class TwitchService implements OnModuleInit {
     }
   }
 
-  async getUserById(userId: string, accessToken: string) {
+  async getUserById(userId: string, _accessToken: string = '') {
     const cached = this.userByIdCache.get(userId);
     if (cached && cached.expiresAt > Date.now()) return cached.user;
-    if (!accessToken && !this.apiClient) return null;
+    if (!this.apiClient) return null;
     try {
-      const userClient = accessToken ? this.createUserApiClient(accessToken) : this.apiClient;
-      if (!userClient) return null;
-      const user = await userClient.users.getUserById(userId);
+      // Public endpoint — always use app-token ApiClient, not a user-token wrapper
+      const user = await this.apiClient.users.getUserById(userId);
       
       if (!user) return null;
       
@@ -305,10 +297,12 @@ export class TwitchService implements OnModuleInit {
     }
   }
 
-  async getUserByUsername(username: string, accessToken: string = '') {
-    if (!accessToken && !this.apiClient) return null;
-    const client = accessToken ? this.createUserApiClient(accessToken) : this.apiClient;
-    if (!client) return null;
+  async getUserByUsername(username: string, _accessToken: string = '') {
+    // Always use the app-token ApiClient — getUserByName is a public endpoint
+    // that requires an app access token, not a user token. StaticAuthProvider
+    // wrapping an app token would fail twurple's token-type validation.
+    if (!this.apiClient) return null;
+    const client = this.apiClient;
     try {
       const user = await client.users.getUserByName(username);
       if (!user) return null;
@@ -349,6 +343,74 @@ export class TwitchService implements OnModuleInit {
       return follow.data?.[0] || null;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Returns channels that userId follows.
+   * Requires user access token with user:read:follows scope.
+   * Uses Helix GET /channels/followed — official, ToS-safe.
+   */
+  async getFollowedChannels(
+    userId: string,
+    userAccessToken: string,
+  ): Promise<{ channelId: string; channelLogin: string; channelName: string; followedAt: string }[]> {
+    try {
+      const client = this.createUserApiClient(userAccessToken);
+      const result = await client.channels.getFollowedChannelsPaginated(userId).getAll();
+      return result.map((f) => ({
+        channelId: f.broadcasterId,
+        channelLogin: f.broadcasterName.toLowerCase(),
+        channelName: f.broadcasterDisplayName,
+        followedAt: f.followDate.toISOString(),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Batch-fetches profile_image_url for up to HELIX_BATCH_USER_IDS ids per request.
+   * Uses app token (public data — no user scope needed).
+   * Returns a Map<userId, avatarUrl>.
+   */
+  async getUserAvatarsBatch(userIds: string[], _appAccessToken: string = ''): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (!userIds.length || !this.apiClient) return result;
+    for (let i = 0; i < userIds.length; i += HELIX_BATCH_USER_IDS) {
+      const chunk = userIds.slice(i, i + HELIX_BATCH_USER_IDS);
+      try {
+        // Public endpoint — always use app-token ApiClient
+        const users = await this.apiClient.users.getUsersByIds(chunk);
+        for (const u of users) {
+          if (u.profilePictureUrl) result.set(u.id, u.profilePictureUrl);
+        }
+      } catch {
+        // partial failure — continue with next chunk
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Returns the total follower count for a channel via direct Helix fetch.
+   * GET /helix/channels/followers supports app access tokens for the total count.
+   * twurple's getChannelFollowers enforces user-token scope, so we bypass it.
+   */
+  async getChannelFollowersCount(broadcasterId: string): Promise<number | undefined> {
+    if (!this.appAuthProvider) return undefined;
+    try {
+      const token = await this.appAuthProvider.getAppAccessToken();
+      const clientId = this.configService.get<string>('TWITCH_CLIENT_ID')!;
+      const res = await fetch(
+        `https://api.twitch.tv/helix/channels/followers?broadcaster_id=${encodeURIComponent(broadcasterId)}&first=1`,
+        { headers: { 'Client-ID': clientId, Authorization: `Bearer ${token.accessToken}` } },
+      );
+      if (!res.ok) return undefined;
+      const data = (await res.json()) as { total?: number };
+      return data.total;
+    } catch {
+      return undefined;
     }
   }
 

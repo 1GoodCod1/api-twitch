@@ -98,6 +98,7 @@ export class ParticipantRegistrationService implements OnModuleInit, OnModuleDes
     }
 
     // Новый участник - добавляем в буфер для батч-записи в БД
+    // Примечание: Lua-скрипт уже атомарно инкрементирует giveaway:count:eligible при isEligible=1
     this.addToParticipantBuffer({
       giveawayId,
       userId,

@@ -84,9 +84,13 @@ services:
     # обязательно выставите пароль.
     command: >
       sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then
-        exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD";
+        exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+          --maxmemory "${REDIS_MAXMEMORY:-512mb}"
+          --maxmemory-policy allkeys-lru;
       else
-        exec redis-server --appendonly yes;
+        exec redis-server --appendonly yes
+          --maxmemory "${REDIS_MAXMEMORY:-512mb}"
+          --maxmemory-policy allkeys-lru;
       fi'
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
