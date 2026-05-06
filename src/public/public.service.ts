@@ -130,7 +130,7 @@ export class PublicService {
       });
     }
 
-    // followingCount: read from cached follows list if available (user must be registered with user:read:follows)
+    // followingCount: try cache first, then fetch live if user has stored token (user:read:follows scope)
     let followingCount: number | undefined;
     if (user) {
       const followsCached = await this.redisService.get(`twitch:follows:${twitchUserId}`);
@@ -139,6 +139,17 @@ export class PublicService {
           const arr = JSON.parse(followsCached) as unknown[];
           followingCount = arr.length;
         } catch { /* ignore */ }
+      } else if (user.accessToken) {
+        try {
+          const plainToken = this.cryptoService.decrypt(user.accessToken);
+          const follows = await this.twitchService.getFollowedChannels(twitchUserId, plainToken);
+          followingCount = follows.length;
+          void this.redisService.set(
+            `twitch:follows:${twitchUserId}`,
+            JSON.stringify(follows),
+            FOLLOWS_CACHE_TTL_SEC,
+          );
+        } catch { /* token expired or no scope — skip */ }
       }
     }
 
