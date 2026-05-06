@@ -46,6 +46,7 @@ export class ExtensionOAuthController {
   @Get('twitch')
   startOAuth(
     @Query('ext_token') extToken: string,
+    @Query('opener_origin') openerOrigin: string,
     @Session() session: Record<string, unknown>,
     @Res() res: Response,
   ) {
@@ -59,6 +60,10 @@ export class ExtensionOAuthController {
     const state = randomBytes(16).toString('hex');
     session['ext_oauth_channel_id'] = payload.channel_id;
     session['ext_oauth_state'] = state;
+    // Store opener origin — allowed only if it's from ext-twitch.tv
+    if (openerOrigin && /^https:\/\/[a-z0-9]+\.ext-twitch\.tv$/.test(openerOrigin)) {
+      session['ext_opener_origin'] = openerOrigin;
+    }
 
     const clientId = this.config.getOrThrow<string>('TWITCH_CLIENT_ID');
     const redirectUri = this.config.getOrThrow<string>('TWITCH_EXT_REDIRECT_URI');
@@ -100,12 +105,13 @@ export class ExtensionOAuthController {
 
     const channelId = session['ext_oauth_channel_id'] as string | undefined;
     const expectedState = session['ext_oauth_state'] as string | undefined;
+    const openerOrigin = session['ext_opener_origin'] as string | undefined;
     if (!channelId || !expectedState) {
-      return res.send(closePopupHtml('Session expired. Please try again.', false));
+      return res.send(closePopupHtml('Session expired. Please try again.', false, openerOrigin));
     }
     if (!state || state !== expectedState) {
       this.logger.warn('Extension OAuth state mismatch — possible CSRF');
-      return res.send(closePopupHtml('Invalid request. Please try again.', false));
+      return res.send(closePopupHtml('Invalid request. Please try again.', false, openerOrigin));
     }
 
     try {
@@ -117,7 +123,7 @@ export class ExtensionOAuthController {
         this.logger.warn(
           `Extension OAuth mismatch: ext channel_id=${channelId}, authorized user=${user.id}`,
         );
-        return res.send(closePopupHtml('Please authorize with the same account as the channel.', false));
+        return res.send(closePopupHtml('Please authorize with the same account as the channel.', false, openerOrigin));
       }
 
       await this.oauthService.upsertStreamerFromOAuth({
@@ -135,10 +141,11 @@ export class ExtensionOAuthController {
 
       delete session['ext_oauth_channel_id'];
       delete session['ext_oauth_state'];
-      return res.send(closePopupHtml('Connected successfully!', true));
+      delete session['ext_opener_origin'];
+      return res.send(closePopupHtml('Connected successfully!', true, openerOrigin));
     } catch (err) {
       this.logger.error(`Extension OAuth callback error: ${String(err)}`);
-      return res.send(closePopupHtml('Authorization failed. Please try again.', false));
+      return res.send(closePopupHtml('Authorization failed. Please try again.', false, openerOrigin));
     }
   }
 
@@ -187,14 +194,16 @@ function escapeHtml(s: string): string {
 
 // Twitch extension config panels are served from *.ext-twitch.tv and the supervisor frame.
 // We send to both known origins; if the opener is from a different origin the message is silently dropped.
-const TWITCH_EXT_ORIGINS = [
+const TWITCH_EXT_BASE_ORIGINS = [
   'https://supervisor.ext-twitch.tv',
   'https://extension-files.twitch.tv',
 ];
 
-function closePopupHtml(message: string, success: boolean): string {
+function closePopupHtml(message: string, success: boolean, openerOrigin?: string): string {
   const msgKey = success ? 'vibeloot_oauth_complete' : 'vibeloot_oauth_failed';
-  const targetsJson = JSON.stringify(TWITCH_EXT_ORIGINS);
+  const targets = [...TWITCH_EXT_BASE_ORIGINS];
+  if (openerOrigin) targets.push(openerOrigin);
+  const targetsJson = JSON.stringify(targets);
   return `<!doctype html>
 <html>
 <head><title>VibeLoot</title></head>
@@ -203,7 +212,9 @@ function closePopupHtml(message: string, success: boolean): string {
   <script>
     var msg = ${JSON.stringify(msgKey)};
     var targets = ${targetsJson};
-    targets.forEach(function(origin) { window.opener?.postMessage(msg, origin); });
+    targets.forEach(function(origin) {
+      try { window.opener?.postMessage(msg, origin); } catch(e) {}
+    });
     setTimeout(() => window.close(), 1500);
   </script>
 </body>
