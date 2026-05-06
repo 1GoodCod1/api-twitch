@@ -47,6 +47,16 @@ export class ExtensionService {
     return { registered: !!streamer, oauthConnected: !!streamer?.accessToken, channelId };
   }
 
+  async disconnectStreamer(channelId: string): Promise<void> {
+    const streamer = await this.findStreamerByChannelId(channelId);
+    if (!streamer) return;
+    await this.prisma.streamer.update({
+      where: { id: streamer.id },
+      data: { accessToken: '', refreshToken: '' },
+    });
+    this.invalidateStreamerCache(channelId);
+  }
+
   async getChannelPublicInfo(channelId: string) {
     try {
       const user = await this.twitchService.getProfileImageUrlByUserId(channelId);

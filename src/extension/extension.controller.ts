@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -42,6 +43,13 @@ export class ExtensionController {
   @UseGuards(RequireBroadcasterGuard)
   async streamerStatus(@ExtensionUser() user: ExtensionJwtPayload) {
     return this.extensionService.getStreamerStatus(user.channel_id);
+  }
+
+  @Delete('streamer/disconnect')
+  @UseGuards(RequireBroadcasterGuard)
+  async disconnectStreamer(@ExtensionUser() user: ExtensionJwtPayload) {
+    await this.extensionService.disconnectStreamer(user.channel_id);
+    return { ok: true };
   }
 
   @Get('streamer/active-giveaway')
