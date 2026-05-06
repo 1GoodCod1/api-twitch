@@ -42,6 +42,8 @@ export interface ViewerGiveawayState {
   joinCommand: string;
   /** Как зрители могут войти — для копий в viewer UI */
   entryMode: 'keyword' | 'any_message';
+  /** Момент победы (ISO) — тот же таймер «с нуля», что в live panel */
+  wonAt?: string | null;
   /** Для победителя: крайний срок подтверждения (ISO) */
   responseDeadline?: string | null;
   /** Победитель уже нажал Confirm в панели */

@@ -197,6 +197,7 @@ export class ExtensionViewerService {
           winners: pub.winners,
           isWinner: true,
           wasRerolledFromGiveaway: false,
+          wonAt: myRow?.wonAt?.toISOString() ?? null,
           responseDeadline: myRow?.responseTimeout?.toISOString() ?? null,
           hasClaimed: !!(myRow?.respondedAt || (myRow?.responseMessage && myRow.responseMessage.length > 0)),
           joinCommand: pub.keyword,

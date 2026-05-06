@@ -188,16 +188,17 @@ export class ChannelPointsRedemptionService {
       select: { streamerId: true },
     });
     if (g?.streamerId) {
-      const countRows = await this.prisma.participant.count({
-        where: { giveawayId, isEligible: true },
-      });
+      const [eligible, joined] = await Promise.all([
+        this.prisma.participant.count({ where: { giveawayId, isEligible: true } }),
+        this.prisma.participant.count({ where: { giveawayId } }),
+      ]);
       await this.redisService.publish(
         'giveaway:*',
         JSON.stringify({
           event: 'participant-count',
           giveawayId,
           streamerId: g.streamerId,
-          payload: { count: countRows },
+          payload: { count: eligible, eligible, joined },
         }),
       );
     }

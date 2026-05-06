@@ -4,7 +4,6 @@ import type Bull from 'bull';
 import { RedisService } from '../redis/redis.service.js';
 import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
 import { CHAT_MESSAGES_QUEUE } from '../twitch-chat/constants.js';
-import { PARTICIPANT_VALIDATION_QUEUE } from '../participants/constants.js';
 
 /**
  * Сервис мониторинга производительности системы розыгрышей
@@ -13,25 +12,20 @@ import { PARTICIPANT_VALIDATION_QUEUE } from '../participants/constants.js';
 
 export interface GiveawayMetrics {
   timestamp: Date;
-  
+
   // Queue metrics
   chatQueueWaiting: number;
   chatQueueActive: number;
   chatQueueDelayed: number;
   chatQueueFailed: number;
-  
-  validationQueueWaiting: number;
-  validationQueueActive: number;
-  validationQueueDelayed: number;
-  validationQueueFailed: number;
-  
+
   // Buffer metrics
   participantBufferSize: number;
-  
+
   // Redis metrics
   redisMemoryUsed?: number;
   redisConnectedClients?: number;
-  
+
   // Performance metrics
   messageProcessingRate: number; // messages per second
   participantRegistrationRate: number; // participants per second
@@ -49,7 +43,6 @@ export interface GiveawayDetailedStats {
   config: PerformanceConfig;
   health: {
     chatQueueHealthy: boolean;
-    validationQueueHealthy: boolean;
     bufferHealthy: boolean;
     overallHealthy: boolean;
   };
@@ -68,7 +61,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
-    @InjectQueue(PARTICIPANT_VALIDATION_QUEUE) private validationQueue: Bull.Queue,
     private redisService: RedisService,
     private participantRegistration: ParticipantRegistrationService,
   ) {}
@@ -107,7 +99,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     try {
       // Queue metrics
       const chatCounts = await this.chatQueue.getJobCounts();
-      const validationCounts = await this.validationQueue.getJobCounts();
 
       // Buffer metrics
       const participantBufferSize = this.participantRegistration.getBufferSize();
@@ -149,10 +140,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
         chatQueueActive: chatCounts.active || 0,
         chatQueueDelayed: chatCounts.delayed || 0,
         chatQueueFailed: chatCounts.failed || 0,
-        validationQueueWaiting: validationCounts.waiting || 0,
-        validationQueueActive: validationCounts.active || 0,
-        validationQueueDelayed: validationCounts.delayed || 0,
-        validationQueueFailed: validationCounts.failed || 0,
         participantBufferSize,
         redisMemoryUsed,
         redisConnectedClients,
@@ -247,18 +234,9 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
       alerts.push(`⚠️ Chat queue backlog: ${metrics.chatQueueWaiting} (> 10k)`);
     }
 
-    // Alert: Очередь валидации переполнена
-    if (metrics.validationQueueWaiting > 5000) {
-      alerts.push(`⚠️ Validation queue backlog: ${metrics.validationQueueWaiting} (> 5k)`);
-    }
-
     // Alert: Много failed jobs
     if (metrics.chatQueueFailed > 100) {
       alerts.push(`❌ Chat queue failed jobs: ${metrics.chatQueueFailed}`);
-    }
-
-    if (metrics.validationQueueFailed > 50) {
-      alerts.push(`❌ Validation queue failed jobs: ${metrics.validationQueueFailed}`);
     }
 
     // Alert: Высокая скорость обработки (возможно DDOS или бот атака)
@@ -289,7 +267,7 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     console.log(
       `Metrics: ${metrics.messageProcessingRate.toFixed(0)} msg/sec, ` +
       `${metrics.participantRegistrationRate.toFixed(0)} reg/sec, ` +
-      `Queue: ${metrics.chatQueueWaiting}/${metrics.validationQueueWaiting}, ` +
+      `Queue: ${metrics.chatQueueWaiting}, ` +
       `Buffer: ${metrics.participantBufferSize}`,
     );
   }
@@ -306,11 +284,9 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
       config,
       health: {
         chatQueueHealthy: metrics.chatQueueWaiting < 5000 && metrics.chatQueueFailed < 100,
-        validationQueueHealthy: metrics.validationQueueWaiting < 2000 && metrics.validationQueueFailed < 50,
         bufferHealthy: metrics.participantBufferSize < 2000,
-        overallHealthy: 
+        overallHealthy:
           metrics.chatQueueWaiting < 5000 &&
-          metrics.validationQueueWaiting < 2000 &&
           metrics.participantBufferSize < 2000 &&
           metrics.chatQueueFailed < 100,
       },
@@ -326,10 +302,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
 
     if (metrics.chatQueueWaiting > 5000) {
       recommendations.push('Consider increasing Bull concurrency for chat-messages queue');
-    }
-
-    if (metrics.validationQueueWaiting > 2000) {
-      recommendations.push('Consider increasing Bull concurrency for participant-validation queue');
     }
 
     if (metrics.messageProcessingRate > 2000) {

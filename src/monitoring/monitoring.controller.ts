@@ -83,7 +83,6 @@ export class MonitoringController {
 
     const healthy =
       lastMetrics.chatQueueWaiting < 5000 &&
-      lastMetrics.validationQueueWaiting < 2000 &&
       lastMetrics.participantBufferSize < 2000 &&
       lastMetrics.chatQueueFailed < 100;
 
@@ -92,7 +91,6 @@ export class MonitoringController {
       healthy,
       metrics: {
         chatQueueWaiting: lastMetrics.chatQueueWaiting,
-        validationQueueWaiting: lastMetrics.validationQueueWaiting,
         participantBufferSize: lastMetrics.participantBufferSize,
         messageProcessingRate: lastMetrics.messageProcessingRate,
       },
@@ -118,10 +116,6 @@ function formatPrometheusMetrics(m: GiveawayMetrics): string {
   g('giveaway_chat_queue_active', 'Chat messages queue active jobs', m.chatQueueActive);
   g('giveaway_chat_queue_delayed', 'Chat messages queue delayed jobs', m.chatQueueDelayed);
   g('giveaway_chat_queue_failed', 'Chat messages queue failed jobs', m.chatQueueFailed);
-  g('giveaway_validation_queue_waiting', 'Validation queue waiting jobs', m.validationQueueWaiting);
-  g('giveaway_validation_queue_active', 'Validation queue active jobs', m.validationQueueActive);
-  g('giveaway_validation_queue_delayed', 'Validation queue delayed jobs', m.validationQueueDelayed);
-  g('giveaway_validation_queue_failed', 'Validation queue failed jobs', m.validationQueueFailed);
   g('giveaway_participant_buffer_size', 'Participant DB write buffer size', m.participantBufferSize);
   g('giveaway_message_processing_rate', 'Chat messages processed per second', m.messageProcessingRate);
   g('giveaway_participant_registration_rate', 'Participants registered per second', m.participantRegistrationRate);

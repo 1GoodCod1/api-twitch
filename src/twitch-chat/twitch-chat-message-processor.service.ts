@@ -1,13 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { GiveawayRule } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { ParticipantsService } from '../participants/participants.service.js';
 import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
-import { ParticipantValidationService } from '../participants/participant-validation.service.js';
 import { WebsocketGateway } from '../websocket/websocket.gateway.js';
 import { WinnersService } from '../winners/winners.service.js';
-import { CryptoService } from '../common/crypto/crypto.service.js';
 import type { StreamerChatMessagePayload } from '../websocket/websocket-events.types.js';
 import { USER_CACHE_TTL_SEC } from './twitch-chat.constants.js';
 import { GIVEAWAY_REDIS_CHANNELS } from './giveaway-redis.constants.js';
@@ -30,10 +27,8 @@ export class TwitchChatMessageProcessorService {
     private readonly redisService: RedisService,
     private readonly participantsService: ParticipantsService,
     private readonly participantRegistration: ParticipantRegistrationService,
-    private readonly participantValidation: ParticipantValidationService,
     private readonly websocketGateway: WebsocketGateway,
     private readonly winnersService: WinnersService,
-    private readonly cryptoService: CryptoService,
     private readonly archive: ChatMessageArchiveService,
     private readonly runtime: GiveawayChatRuntimeService,
     private readonly blockedUsers: StreamerBlockedUsersService,
@@ -230,65 +225,21 @@ export class TwitchChatMessageProcessorService {
       return;
     }
 
-    if (!giveaway.rules) {
-      const { registered } = await this.participantRegistration.registerParticipantFastPath(
-        giveawayId,
-        userId,
-        twitchUserId,
-        username,
-        message,
-        true,
-      );
-
-      if (registered) {
-        await this.emitChatMessage(
-          giveawayId,
-          undefined,
-          {
-            userId,
-            username,
-            message,
-            timestamp: new Date(),
-            isParticipant: true,
-            eligible: true,
-          },
-          event,
-        );
-        collectForStreamer?.({ eligible: true });
-
-        await this.notifyParticipantJoinedFast(giveawayId, {
-          userId,
-          twitchUserId,
-          twitchUsername: username,
-          isEligible: true,
-        });
-      }
-
-      return;
-    }
-
-    const streamer = await this.prisma.streamer.findUnique({
-      where: { id: giveaway.streamerId },
-    });
-
-    if (!streamer) {
-      throw new Error(`Streamer not found for giveaway ${giveawayId}`);
-    }
-
-    const { queued } = await this.participantValidation.queueParticipantValidation(
+    // Scale-independent registration: chat join NEVER calls Helix API. Everyone is registered
+    // as eligible up-front; rules (follow / sub / account-age / etc.) are verified at draw-time
+    // in SelectWinnerUseCase.pickAndVerifyWinner — only against the few candidates that are
+    // actually being considered as winners. This decouples join throughput from the Helix
+    // 800/min budget, so 50k+ online giveaways with rules don't queue or rate-limit.
+    const { registered } = await this.participantRegistration.registerParticipantFastPath(
       giveawayId,
       userId,
       twitchUserId,
       username,
       message,
-      event.channelId,
-      giveaway.streamerId,
-      this.cryptoService.decrypt(streamer.accessToken),
-      giveaway.rules as GiveawayRule,
-      ts,
+      true,
     );
 
-    if (queued) {
+    if (registered) {
       await this.emitChatMessage(
         giveawayId,
         undefined,
@@ -296,22 +247,19 @@ export class TwitchChatMessageProcessorService {
           userId,
           username,
           message,
-          // Тот же ts передаём в job — чтобы после валидации chat-message-update
-          // с тем же timestamp замёрджился на фронте с этим сообщением.
-          timestamp: ts,
+          timestamp: new Date(),
           isParticipant: true,
-          eligible: undefined,
-          rejectionReason: 'Проверяем правила участия...',
+          eligible: true,
         },
         event,
       );
-      collectForStreamer?.({ eligible: undefined });
+      collectForStreamer?.({ eligible: true });
 
       await this.notifyParticipantJoinedFast(giveawayId, {
         userId,
         twitchUserId,
         twitchUsername: username,
-        isEligible: false,
+        isEligible: true,
       });
     }
   }
@@ -361,7 +309,8 @@ export class TwitchChatMessageProcessorService {
       }),
     );
 
-    const count = await this.participantsService.getEligibleCountFromRedis(giveawayId);
+    const eligible = await this.participantsService.getEligibleCountFromRedis(giveawayId);
+    const joined = await this.participantsService.getOrInitJoinedCount(giveawayId);
     const giveaway = await this.runtime.getGiveawayCached(giveawayId);
 
     if (giveaway?.streamerId) {
@@ -371,7 +320,7 @@ export class TwitchChatMessageProcessorService {
           event: 'participant-count',
           giveawayId,
           streamerId: giveaway.streamerId,
-          payload: { count },
+          payload: { count: eligible, eligible, joined },
         }),
       );
     }

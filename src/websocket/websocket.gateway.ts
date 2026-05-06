@@ -159,9 +159,10 @@ export class WebsocketGateway
     this.logger.log(`Client ${client.id} joined room ${room}`);
     client.emit('joined', { room });
 
-    // Счётчик участников из Redis (или инициализация из БД при первом join)
-    const count = await this.participantsService.getOrInitEligibleCount(data.giveawayId);
-    client.emit('participant-count', { count });
+    // Счётчики из Redis (+ fallback к БД): eligible — в пуле жеребьёвки, joined — все вошедшие.
+    const eligible = await this.participantsService.getOrInitEligibleCount(data.giveawayId);
+    const joined = await this.participantsService.getOrInitJoinedCount(data.giveawayId);
+    client.emit('participant-count', { count: eligible, eligible, joined });
 
     // Последние N сообщений; статус Участвует/Не участвует — только по userId из этих сообщений (не все 50k участников)
     const TAKE_CHAT_HISTORY = 100;
@@ -234,8 +235,9 @@ export class WebsocketGateway
 
     await Promise.all(
       giveawayIds.map(async (gid) => {
-        const count = await this.participantsService.getOrInitEligibleCount(gid);
-        client.emit('participant-count', { giveawayId: gid, count });
+        const eligible = await this.participantsService.getOrInitEligibleCount(gid);
+        const joined = await this.participantsService.getOrInitJoinedCount(gid);
+        client.emit('participant-count', { giveawayId: gid, count: eligible, eligible, joined });
       }),
     );
 
@@ -361,10 +363,16 @@ export class WebsocketGateway
     this.logger.debug(`Flushed ${participants.length} participants for giveaway ${giveawayId}`);
   }
 
-  emitParticipantCount(giveawayId: string, count: number, streamerId?: string) {
-    this.server.to(`giveaway:${giveawayId}`).emit('participant-count', { count });
+  emitParticipantCount(
+    giveawayId: string,
+    counts: { eligible: number; joined: number },
+    streamerId?: string,
+  ) {
+    const { eligible, joined } = counts;
+    const body = { count: eligible, eligible, joined };
+    this.server.to(`giveaway:${giveawayId}`).emit('participant-count', body);
     if (streamerId) {
-      this.server.to(`streamer:${streamerId}`).emit('participant-count', { giveawayId, count });
+      this.server.to(`streamer:${streamerId}`).emit('participant-count', { giveawayId, ...body });
     }
   }
 
@@ -417,8 +425,15 @@ export class WebsocketGateway
           this.emitParticipantJoined(giveawayId, payload as ParticipantJoinedPayload);
           break;
         case 'participant-count': {
-          const countPayload = payload as { count?: number } | undefined;
-          this.emitParticipantCount(giveawayId, countPayload?.count ?? 0, data.streamerId);
+          const countPayload = payload as { count?: number; eligible?: number; joined?: number } | undefined;
+          const eligible = typeof countPayload?.eligible === 'number'
+            ? countPayload.eligible
+            : typeof countPayload?.count === 'number'
+              ? countPayload.count
+              : 0;
+          const joined =
+            typeof countPayload?.joined === 'number' ? countPayload.joined : eligible;
+          this.emitParticipantCount(giveawayId, { eligible, joined }, data.streamerId);
           break;
         }
         case 'chat-message-update': {

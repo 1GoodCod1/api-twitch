@@ -291,7 +291,12 @@ export class ExtensionStreamerService {
     this.invalidateActiveGiveawayCache(streamerId);
     this.pubsub.broadcast(channelId, {
       type: 'giveaway_winners_drawn',
-      winners: enriched.map((e) => ({ twitchUserId: e.twitchUserId, displayName: e.twitchUsername })),
+      winners: enriched.map((e) => ({
+        twitchUserId: e.twitchUserId,
+        displayName: e.twitchUsername,
+        wonAt: e.wonAt ?? undefined,
+        responseDeadline: e.responseTimeout ?? undefined,
+      })),
     });
   }
 
@@ -339,6 +344,8 @@ export class ExtensionStreamerService {
       removedTwitchUserId,
       newWinnerId: newDetails.twitchUserId,
       newWinnerDisplayName: newDetails.twitchUsername,
+      newWinnerWonAt: newDetails.wonAt ?? undefined,
+      newWinnerResponseDeadline: newDetails.responseTimeout ?? undefined,
     });
   }
 
@@ -358,6 +365,10 @@ export class ExtensionStreamerService {
     return this.notes.create(streamerId, { winnerId, note });
   }
 
+  private static readonly ENRICH_TTL_SEC = 5 * 60;
+  /** Tracks twitchUserIds with an in-flight background enrichment fetch — prevents duplicate Helix calls. */
+  private readonly enrichInFlight = new Set<string>();
+
   private async enrichWinner(
     streamerId: string,
     channelId: string,
@@ -372,50 +383,18 @@ export class ExtensionStreamerService {
     },
   ): Promise<WinnerDetails> {
     const redisCacheKey = `ext:enrich:${channelId}:${twitchUserId}`;
-    const ENRICH_TTL = 5 * 60; 
 
     type StaticEnrich = { profileImageUrl: string | null; accountAgeDays: number | null; followerDays: number | null; isSubscriber: boolean | null };
+    const EMPTY: StaticEnrich = { profileImageUrl: null, accountAgeDays: null, followerDays: null, isSubscriber: null };
 
+    let staticData: StaticEnrich = EMPTY;
     const raw = await this.redis.get(redisCacheKey);
-    let staticData: StaticEnrich | null = null;
     if (raw) {
-      try { staticData = JSON.parse(raw) as StaticEnrich; } catch { /* fallthrough */ }
-    }
-
-    if (!staticData) {
-      const streamer = await this.prisma.streamer.findUnique({ where: { id: streamerId } });
-      let accessToken = '';
-      if (streamer?.accessToken) {
-        try { accessToken = this.crypto.decrypt(streamer.accessToken); } catch (err) {
-          this.logger.warn(`Could not decrypt streamer token: ${String(err)}`);
-        }
-      }
-
-      let profileImageUrl: string | null = null;
-      let accountAgeDays: number | null = null;
-      let followerDays: number | null = null;
-      let isSubscriber: boolean | null = null;
-
-      if (accessToken) {
-        const [helixUser, follow, sub] = await Promise.all([
-          this.twitch.getUserById(twitchUserId, accessToken),
-          this.twitch.getFollowStatus(twitchUserId, channelId, accessToken),
-          this.twitch.getSubscriptionStatus(twitchUserId, channelId, accessToken),
-        ]);
-        if (helixUser) {
-          profileImageUrl = helixUser.profile_image_url ?? null;
-          if (helixUser.created_at) {
-            accountAgeDays = Math.max(0, Math.floor((Date.now() - new Date(helixUser.created_at).getTime()) / 86_400_000));
-          }
-        }
-        if (follow?.followDate) {
-          followerDays = Math.max(0, Math.floor((Date.now() - new Date(follow.followDate).getTime()) / 86_400_000));
-        }
-        isSubscriber = !!sub;
-      }
-
-      staticData = { profileImageUrl, accountAgeDays, followerDays, isSubscriber };
-      void this.redis.set(redisCacheKey, JSON.stringify(staticData), ENRICH_TTL);
+      try { staticData = JSON.parse(raw) as StaticEnrich; } catch { /* keep EMPTY */ }
+    } else {
+      // Cache miss → fire-and-forget background fetch; UI shows skeleton, next poll (≤5s) picks up the full data.
+      // This keeps roll/reroll responses fast (no waiting on 3 Helix calls per winner).
+      void this.backgroundFetchEnrichment(streamerId, channelId, twitchUserId, redisCacheKey);
     }
 
     return {
@@ -428,6 +407,52 @@ export class ExtensionStreamerService {
       respondedAt: meta?.respondedAt?.toISOString() ?? null,
       responseMessage: meta?.responseMessage ?? null,
     };
+  }
+
+  private async backgroundFetchEnrichment(
+    streamerId: string,
+    channelId: string,
+    twitchUserId: string,
+    redisCacheKey: string,
+  ): Promise<void> {
+    const inFlightKey = `${channelId}:${twitchUserId}`;
+    if (this.enrichInFlight.has(inFlightKey)) return;
+    this.enrichInFlight.add(inFlightKey);
+    try {
+      const streamer = await this.prisma.streamer.findUnique({ where: { id: streamerId } });
+      let accessToken = '';
+      if (streamer?.accessToken) {
+        try { accessToken = this.crypto.decrypt(streamer.accessToken); } catch (err) {
+          this.logger.warn(`Could not decrypt streamer token: ${String(err)}`);
+        }
+      }
+      if (!accessToken) return;
+
+      const [helixUser, follow, sub] = await Promise.all([
+        this.twitch.getUserById(twitchUserId, accessToken),
+        this.twitch.getFollowStatus(twitchUserId, channelId, accessToken),
+        this.twitch.getSubscriptionStatus(twitchUserId, channelId, accessToken),
+      ]);
+
+      let profileImageUrl: string | null = null;
+      let accountAgeDays: number | null = null;
+      let followerDays: number | null = null;
+      if (helixUser) {
+        profileImageUrl = helixUser.profile_image_url ?? null;
+        if (helixUser.created_at) {
+          accountAgeDays = Math.max(0, Math.floor((Date.now() - new Date(helixUser.created_at).getTime()) / 86_400_000));
+        }
+      }
+      if (follow?.followDate) {
+        followerDays = Math.max(0, Math.floor((Date.now() - new Date(follow.followDate).getTime()) / 86_400_000));
+      }
+      const data = { profileImageUrl, accountAgeDays, followerDays, isSubscriber: !!sub };
+      await this.redis.set(redisCacheKey, JSON.stringify(data), ExtensionStreamerService.ENRICH_TTL_SEC);
+    } catch (err) {
+      this.logger.warn(`backgroundFetchEnrichment failed for ${twitchUserId}: ${String(err)}`);
+    } finally {
+      this.enrichInFlight.delete(inFlightKey);
+    }
   }
 
   private toDto(

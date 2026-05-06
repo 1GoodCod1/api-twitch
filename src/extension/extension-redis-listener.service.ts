@@ -13,6 +13,7 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
   private readonly logger = new Logger(ExtensionRedisListenerService.name);
   private callback?: (raw: string) => void;
   private readonly channelCache = new Map<string, string>();
+  private readonly CHANNEL_CACHE_MAX = 500;
 
   constructor(
     private readonly redis: RedisService,
@@ -34,7 +35,7 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
   }
 
   private async handle(raw: string): Promise<void> {
-    let data: { event?: string; giveawayId?: string; payload?: { count?: number; twitchUserId?: string; twitchUsername?: string } };
+    let data: { event?: string; giveawayId?: string; payload?: { count?: number; twitchUserId?: string; twitchUsername?: string; wonCount?: number; winnersCount?: number; isEligible?: boolean } };
     try {
       data = JSON.parse(raw);
     } catch {
@@ -42,7 +43,20 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
     }
     if (!data.event || !data.giveawayId) return;
 
-    if (data.event !== 'participant-count' && data.event !== 'winner-selected') return;
+    if (
+      data.event !== 'participant-count' &&
+      data.event !== 'participant-joined' &&
+      data.event !== 'winner-selected'
+    ) {
+      return;
+    }
+    if (
+      data.event === 'winner-selected' &&
+      typeof data.payload?.winnersCount === 'number' &&
+      data.payload.winnersCount > 1
+    ) {
+      return;
+    }
 
     this.logger.log(`Got Redis event: ${data.event} for giveaway ${data.giveawayId}, count=${data.payload?.count}`);
 
@@ -57,6 +71,10 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
         return;
       }
       channelId = giveaway.streamer.twitchChannelId;
+      if (this.channelCache.size >= this.CHANNEL_CACHE_MAX) {
+        const firstKey = this.channelCache.keys().next().value as string;
+        this.channelCache.delete(firstKey);
+      }
       this.channelCache.set(data.giveawayId, channelId);
     }
 
@@ -65,6 +83,14 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
       this.pubsub.broadcast(channelId, {
         type: 'participant_added',
         count: data.payload.count,
+        userId: data.payload.twitchUserId,
+      });
+    } else if (data.event === 'participant-joined' && typeof data.payload?.twitchUserId === 'string') {
+      const countRaw = await this.redis.get(`giveaway:count:eligible:${data.giveawayId}`);
+      const count = countRaw !== null ? Number(countRaw) : 0;
+      this.pubsub.broadcast(channelId, {
+        type: 'participant_added',
+        count,
         userId: data.payload.twitchUserId,
       });
     } else if (data.event === 'winner-selected' && data.payload?.twitchUserId) {

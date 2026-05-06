@@ -168,6 +168,7 @@ model Participant {
   entryMessage    String?
   entryTimestamp  DateTime  @default(now())
   isEligible      Boolean   @default(false)
+  pendingEligibility Boolean @default(false)
   rejectionReason String?
   createdAt       DateTime  @default(now())
 

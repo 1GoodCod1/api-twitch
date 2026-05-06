@@ -187,7 +187,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
           messageParts,
         };
 
-        this.chatQueue.add(event).catch((err: unknown) =>
+        this.chatQueue.add(event, { removeOnComplete: 100, removeOnFail: 1_000 }).catch((err: unknown) =>
           this.logger.warn('chat queue add error', err)
         );
       });

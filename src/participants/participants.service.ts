@@ -85,6 +85,24 @@ export class ParticipantsService {
     return `giveaway:count:eligible:${giveawayId}`;
   }
 
+  /** Множество twitchUserId после fast-path регистрации (Redis SET в Lua). */
+  private participantsSetKey(giveawayId: string): string {
+    return `giveaway:participants:${giveawayId}`;
+  }
+
+  /** Сколько человек добавлено в SET (участников «зашло» для Redis-счётчика). */
+  async getJoinedCountFromRedis(giveawayId: string): Promise<number> {
+    const n = await this.redisService.getClient().scard(this.participantsSetKey(giveawayId));
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /** Joined из Redis или при пустом ключе — полный счёт из БД. */
+  async getOrInitJoinedCount(giveawayId: string): Promise<number> {
+    const fromRedis = await this.getJoinedCountFromRedis(giveawayId);
+    if (fromRedis > 0) return fromRedis;
+    return this.getParticipantCount(giveawayId, false);
+  }
+
   /** Счётчик eligible из Redis (быстро, без запроса к БД). */
   async getEligibleCountFromRedis(giveawayId: string): Promise<number> {
     const val = await this.redisService.get(this.eligibleCountKey(giveawayId));

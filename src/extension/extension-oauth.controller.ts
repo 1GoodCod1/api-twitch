@@ -185,15 +185,25 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+// Twitch extension config panels are served from *.ext-twitch.tv and the supervisor frame.
+// We send to both known origins; if the opener is from a different origin the message is silently dropped.
+const TWITCH_EXT_ORIGINS = [
+  'https://supervisor.ext-twitch.tv',
+  'https://extension-files.twitch.tv',
+];
+
 function closePopupHtml(message: string, success: boolean): string {
   const msgKey = success ? 'vibeloot_oauth_complete' : 'vibeloot_oauth_failed';
+  const targetsJson = JSON.stringify(TWITCH_EXT_ORIGINS);
   return `<!doctype html>
 <html>
 <head><title>VibeLoot</title></head>
 <body style="font-family:sans-serif;text-align:center;padding:40px;background:#0e0f13;color:#efeff1">
   <p style="font-size:20px">${success ? '✅' : '❌'} ${escapeHtml(message)}</p>
   <script>
-    window.opener?.postMessage(${JSON.stringify(msgKey)}, '*');
+    var msg = ${JSON.stringify(msgKey)};
+    var targets = ${targetsJson};
+    targets.forEach(function(origin) { window.opener?.postMessage(msg, origin); });
     setTimeout(() => window.close(), 1500);
   </script>
 </body>

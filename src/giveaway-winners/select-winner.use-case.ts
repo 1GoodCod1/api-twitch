@@ -1,8 +1,10 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { GiveawayRule, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { WinnersService } from '../winners/winners.service.js';
+import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
+import { CryptoService } from '../common/crypto/crypto.service.js';
 
 interface RandomParticipantRow {
   userId: string;
@@ -12,6 +14,11 @@ interface RandomParticipantRow {
 
 /** Максимум попыток SRANDMEMBER при коллизии с excluded (предыдущими победителями). */
 const REDIS_RANDMEMBER_MAX_RETRIES = 10;
+
+/** Максимум кандидатов, которых проверяем на правила за один draw. После этого предела
+ *  считаем что подходящих нет и возвращаем ошибку. Защита от бесконечного цикла, если
+ *  все участники не проходят правила (редкий case с очень жёсткими правилами). */
+const MAX_RULES_VERIFY_ATTEMPTS = 50;
 
 /** TTL distributed-лока на выбор победителя — защита от двойного клика / гонки запросов. */
 const SELECT_WINNER_LOCK_TTL_SEC = 3;
@@ -30,6 +37,8 @@ export class SelectWinnerUseCase {
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
     private readonly winnersService: WinnersService,
+    private readonly rulesEngine: RulesEngineService,
+    private readonly crypto: CryptoService,
   ) {}
 
   async run(giveawayId: string): Promise<void> {
@@ -78,66 +87,34 @@ export class SelectWinnerUseCase {
       );
     }
 
-    const excludeUserIds = existingWinners.map((w) => w.userId);
+    const excludeUserIds = new Set(existingWinners.map((w) => w.userId));
     const excludeTwitchUserIds = new Set(existingWinners.map((w) => w.twitchUserId));
 
-    // ============================================================================
-    // Fast Path: Redis SRANDMEMBER
-    // Применим когда: (1) нет правил → все участники eligible, (2) не channel_points
-    // → все веса = 1. На 100k участников: O(1) вместо O(N) seq scan в Postgres.
-    // ============================================================================
+    // Сборка контекста для sync rules check на draw-time. Decrypt access token один раз —
+    // дальше rulesEngine использует Redis-кэш per-user, повторные проверки бесплатны.
+    let accessToken = '';
+    if (giveaway.rules) {
+      try {
+        accessToken = this.crypto.decrypt(giveaway.streamer.accessToken);
+      } catch (err) {
+        this.logger.warn(`Failed to decrypt streamer token for giveaway ${giveawayId}: ${String(err)}`);
+      }
+    }
+    const channelId = giveaway.streamer.twitchChannelId;
     const settings = (giveaway.settings as Record<string, unknown>) || {};
     const entryMode =
       typeof settings.entryMode === 'string' ? settings.entryMode.trim().toLowerCase() : '';
-    const canUseRedisFastPath = !giveaway.rules && entryMode !== 'channel_points';
+    const isChannelPoints = entryMode === 'channel_points';
 
-    let winner: RandomParticipantRow | null = null;
-
-    if (canUseRedisFastPath) {
-      winner = await this.pickFromRedisSet(giveawayId, excludeTwitchUserIds);
-      if (winner) {
-        this.logger.debug(`Winner picked via Redis fast path for giveaway ${giveawayId}`);
-      }
-    }
-
-    // ============================================================================
-    // Fallback: SQL взвешенный выбор (для правил и channel_points)
-    // ============================================================================
-    if (!winner) {
-      // Сырой SQL с ORDER BY RANDOM() LIMIT 1 — O(N) один проход по индексу,
-      // без загрузки всех участников в Node-память. На 50k → ~20-50ms вместо ~500ms.
-      const excludeClause = excludeUserIds.length
-        ? Prisma.sql`AND "userId" NOT IN (${Prisma.join(excludeUserIds)})`
-        : Prisma.empty;
-
-      /** Взвешенный случайный выбор: вес = entryWeight (баллы канала); равные шансы при весе 1. */
-      let picked = await this.prisma.$queryRaw<RandomParticipantRow[]>`
-        SELECT "userId", "twitchUserId", "twitchUsername"
-        FROM "Participant"
-        WHERE "giveawayId" = ${giveawayId}
-          AND "isEligible" = true
-          ${excludeClause}
-        ORDER BY (-ln(random()) / GREATEST("entryWeight"::double precision, 1.0))
-        LIMIT 1
-      `;
-
-      if (picked.length === 0) {
-        picked = await this.prisma.$queryRaw<RandomParticipantRow[]>`
-          SELECT "userId", "twitchUserId", "twitchUsername"
-          FROM "Participant"
-          WHERE "giveawayId" = ${giveawayId}
-            ${excludeClause}
-          ORDER BY (-ln(random()) / GREATEST("entryWeight"::double precision, 1.0))
-          LIMIT 1
-        `;
-      }
-
-      if (picked.length === 0) {
-        throw new BadRequestException('Нет участников для выбора победителя');
-      }
-
-      winner = picked[0];
-    }
+    const winner = await this.pickAndVerifyWinner(
+      giveawayId,
+      giveaway.rules,
+      accessToken,
+      channelId,
+      isChannelPoints,
+      excludeUserIds,
+      excludeTwitchUserIds,
+    );
 
     const winnerRecord = await this.winnersService.create({
       giveawayId,
@@ -182,12 +159,141 @@ export class SelectWinnerUseCase {
   }
 
   /**
-   * Быстрый выбор через Redis SET: SRANDMEMBER + retry при коллизии с excluded.
-   * Возвращает null если SET пуст или если после N попыток все подобранные
-   * twitchUserId пересеклись с excluded (маловероятно, но fallback на SQL).
+   * Pick a random candidate and verify rules at draw-time. The chat-join hot path no longer
+   * runs Helix-based eligibility checks (scale-independent registration), so all rule
+   * verification happens here, only for the few candidates we actually consider as winners.
    *
-   * SET `giveaway:participants:{id}` наполняется Lua-скриптом при регистрации.
-   * В Fast Path (без правил) все участники eligible, поэтому SET = eligible pool.
+   * Loop: pickRandomCandidate → if rules → evaluateRules. On reject, persist `isEligible=false`
+   * + remove from Redis pool, then retry. Bounded by MAX_RULES_VERIFY_ATTEMPTS to avoid
+   * pathological cases where every single participant fails rules.
+   */
+  private async pickAndVerifyWinner(
+    giveawayId: string,
+    rules: GiveawayRule | null,
+    accessToken: string,
+    channelId: string,
+    isChannelPoints: boolean,
+    excludeUserIds: Set<string>,
+    excludeTwitchUserIds: Set<string>,
+  ): Promise<RandomParticipantRow> {
+    const rejectedUserIds = new Set(excludeUserIds);
+    const rejectedTwitchUserIds = new Set(excludeTwitchUserIds);
+
+    for (let attempt = 0; attempt < MAX_RULES_VERIFY_ATTEMPTS; attempt++) {
+      const candidate = await this.pickRandomCandidate(
+        giveawayId,
+        rejectedUserIds,
+        rejectedTwitchUserIds,
+        isChannelPoints,
+      );
+      if (!candidate) {
+        throw new BadRequestException('Нет участников для выбора победителя');
+      }
+
+      // No rules → take the first random candidate, no Helix calls.
+      if (!rules || !accessToken) {
+        return candidate;
+      }
+
+      const result = await this.rulesEngine.evaluateRules(
+        giveawayId,
+        { twitchUserId: candidate.twitchUserId, twitchUsername: candidate.twitchUsername },
+        rules,
+        accessToken,
+        channelId,
+      );
+
+      if (result.eligible) {
+        return candidate;
+      }
+
+      this.logger.debug(
+        `Candidate ${candidate.twitchUsername} rejected by rules: ${result.rejectionReason} (attempt ${attempt + 1}/${MAX_RULES_VERIFY_ATTEMPTS})`,
+      );
+      await this.markCandidateIneligible(giveawayId, candidate, result.rejectionReason);
+      rejectedUserIds.add(candidate.userId);
+      rejectedTwitchUserIds.add(candidate.twitchUserId);
+    }
+
+    throw new BadRequestException(
+      `После ${MAX_RULES_VERIFY_ATTEMPTS} попыток не нашли участника, удовлетворяющего правилам розыгрыша.`,
+    );
+  }
+
+  /**
+   * Pick a random participant honouring excludes. Tries (in order):
+   *   1. Redis SET fast-path (skipped for channel_points — Redis SET is uniform, ignores entryWeight)
+   *   2. SQL with isEligible=true filter (weighted by entryWeight)
+   *   3. SQL without eligibility filter (legacy safety net for older participants;
+   *      will likely be rejected by rules verification and demoted)
+   */
+  private async pickRandomCandidate(
+    giveawayId: string,
+    excludeUserIds: Set<string>,
+    excludeTwitchUserIds: Set<string>,
+    isChannelPoints: boolean,
+  ): Promise<RandomParticipantRow | null> {
+    if (!isChannelPoints) {
+      const fromRedis = await this.pickFromRedisSet(giveawayId, excludeTwitchUserIds);
+      if (fromRedis && !excludeUserIds.has(fromRedis.userId)) {
+        return fromRedis;
+      }
+    }
+
+    const excludeClause = excludeUserIds.size > 0
+      ? Prisma.sql`AND "userId" NOT IN (${Prisma.join([...excludeUserIds])})`
+      : Prisma.empty;
+
+    const fromEligibleSql = await this.prisma.$queryRaw<RandomParticipantRow[]>`
+      SELECT "userId", "twitchUserId", "twitchUsername"
+      FROM "Participant"
+      WHERE "giveawayId" = ${giveawayId}
+        AND "isEligible" = true
+        ${excludeClause}
+      ORDER BY (-ln(random()) / GREATEST("entryWeight"::double precision, 1.0))
+      LIMIT 1
+    `;
+    if (fromEligibleSql.length > 0) return fromEligibleSql[0];
+
+    const fromAnySql = await this.prisma.$queryRaw<RandomParticipantRow[]>`
+      SELECT "userId", "twitchUserId", "twitchUsername"
+      FROM "Participant"
+      WHERE "giveawayId" = ${giveawayId}
+        ${excludeClause}
+      ORDER BY (-ln(random()) / GREATEST("entryWeight"::double precision, 1.0))
+      LIMIT 1
+    `;
+    return fromAnySql[0] ?? null;
+  }
+
+  /** Persist isEligible=false + reason; remove from Redis SET and decrement live count.
+   *  Uses srem return value as the source of truth for whether to decrement, so concurrent
+   *  rolls or retried calls don't double-count. */
+  private async markCandidateIneligible(
+    giveawayId: string,
+    candidate: RandomParticipantRow,
+    reason: string | undefined,
+  ): Promise<void> {
+    await this.prisma.participant
+      .update({
+        where: { giveawayId_userId: { giveawayId, userId: candidate.userId } },
+        data: { isEligible: false, rejectionReason: reason ?? null },
+      })
+      .catch(() => undefined);
+
+    const setKey = `giveaway:participants:${giveawayId}`;
+    const removed = await this.redisService.srem(setKey, candidate.twitchUserId).catch(() => 0);
+    if (removed && removed > 0) {
+      await this.redisService
+        .getClient()
+        .decr(`giveaway:count:eligible:${giveawayId}`)
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * Pick random twitchUserId from Redis SET (SRANDMEMBER) excluding `excludeTwitchUserIds`.
+   * Returns null if pool is empty / fully excluded / picked user is missing in DB.
    */
   private async pickFromRedisSet(
     giveawayId: string,
@@ -215,15 +321,12 @@ export class SelectWinnerUseCase {
         }
       }
     } else {
-      // Excluded большой — берём пачку и фильтруем
       const candidates = await this.redisService.srandmemberCount(setKey, 50);
       pickedTwitchUserId = candidates.find((c) => !excludeTwitchUserIds.has(c)) ?? null;
     }
 
     if (!pickedTwitchUserId) return null;
 
-    // Ищем userId и username одним точечным запросом по уникальному индексу
-    // (giveawayId, twitchUserId). Это ~1-2ms, даже на 100k таблице.
     const participant = await this.prisma.participant.findUnique({
       where: {
         giveawayId_twitchUserId: {
@@ -233,9 +336,6 @@ export class SelectWinnerUseCase {
       },
       select: { userId: true, twitchUserId: true, twitchUsername: true, isEligible: true },
     });
-
-    // Страховка: если участник не в DB (ещё в буфере) или isEligible=false —
-    // возвращаем null, чтобы использовать SQL-путь.
     if (!participant || !participant.isEligible) return null;
 
     return {

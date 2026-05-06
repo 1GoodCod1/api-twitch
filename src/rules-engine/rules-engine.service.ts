@@ -454,8 +454,15 @@ export class RulesEngineService {
 
   async invalidateRulesCache(giveawayId: string): Promise<void> {
     const pattern = `rules:${giveawayId}:*`;
-    const keys = await this.redisService.getClient().keys(pattern);
-    
+    const client = this.redisService.getClient();
+    const keys: string[] = [];
+    let cursor = '0';
+    do {
+      const [nextCursor, batch] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+      cursor = nextCursor;
+      keys.push(...batch);
+    } while (cursor !== '0');
+
     if (keys.length > 0) {
       await Promise.all(keys.map((key: string) => this.redisService.del(key)));
     }
