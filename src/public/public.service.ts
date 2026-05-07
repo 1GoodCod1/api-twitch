@@ -267,12 +267,13 @@ export class PublicService {
   }
 
   async getGlobalStats() {
-    const [usersCount, giveawaysCount, streamersCount] = await Promise.all([
+    const [usersCount, giveawaysCount, streamersCount, entriesCount] = await Promise.all([
       this.prisma.user.count(),
       this.prisma.giveaway.count(),
       this.prisma.streamer.count(),
+      this.prisma.participant.count(),
     ]);
-    return { usersCount, giveawaysCount, streamersCount, accuracy: 98 };
+    return { usersCount, giveawaysCount, streamersCount, entriesCount };
   }
 
   private async getAppAccessToken(): Promise<string | null> {

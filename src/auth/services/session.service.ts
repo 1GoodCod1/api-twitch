@@ -27,7 +27,7 @@ export class SessionService {
   private readonly SESSION_PREFIX = 'session:';
   private readonly USER_SESSIONS_PREFIX = 'user-sessions:';
   private readonly sessionTtlSec: number;
-  private readonly DEFAULT_SECURITY_LEVEL = SecurityLevel.MODERATE;
+  private readonly DEFAULT_SECURITY_LEVEL = SecurityLevel.RELAXED;
 
   constructor(
     private redisService: RedisService,
