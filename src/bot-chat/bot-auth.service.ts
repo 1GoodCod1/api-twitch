@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { RefreshingAuthProvider, type AccessToken } from '@twurple/auth';
@@ -6,9 +6,11 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
 
-/** Scope, достаточный для чтения чата через EventSub channel.chat.message. */
+
 const BOT_SCOPES = ['user:read:chat'];
 const STATE_TTL_SEC = 600;
+
+const TOKEN_REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000;
 
 interface TwitchTokenResponse {
   access_token: string;
@@ -24,14 +26,10 @@ interface TwitchValidateResponse {
   scopes: string[];
 }
 
-/**
- * OAuth бот-аккаунта (читателя чата): обмен кода, шифрованное хранение токена
- * в BotCredential и фабрика RefreshingAuthProvider с авто-сохранением рефреша.
- * Только чтение публичного чата (scope user:read:chat) — ничего не пишет.
- */
 @Injectable()
-export class BotAuthService {
+export class BotAuthService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BotAuthService.name);
+  private refreshTimer?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly config: ConfigService,
@@ -39,6 +37,36 @@ export class BotAuthService {
     private readonly redis: RedisService,
     private readonly crypto: CryptoService,
   ) {}
+
+  onModuleInit(): void {
+    if (process.env.NODE_ENV === 'test') return;
+    
+    this.refreshTimer = setInterval(() => {
+      void this.refreshTokenNow();
+    }, TOKEN_REFRESH_INTERVAL_MS);
+  }
+
+  onModuleDestroy(): void {
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = undefined;
+    }
+  }
+
+  async refreshTokenNow(): Promise<boolean> {
+    const built = await this.buildAuthProvider();
+    if (!built) return false;
+    try {
+      await built.authProvider.refreshAccessTokenForUser(built.userId);
+      this.logger.log('Bot token proactively refreshed');
+      return true;
+    } catch (err) {
+      this.logger.warn(
+        `Bot token proactive refresh failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
 
   private clientId(): string {
     return this.config.get<string>('TWITCH_CLIENT_ID') ?? '';
