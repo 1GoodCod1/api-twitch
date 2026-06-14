@@ -13,6 +13,7 @@ import type { Request } from 'express';
 import { Observable, throwError } from 'rxjs';
 import { catchError, tap } from 'rxjs/operators';
 import { RedisService } from '../../redis/redis.service.js';
+import { getClientIp } from '../utils/client-ip.util.js';
 
 /**
  * Счётчик brute-force увеличивается только при неудачных запросах
@@ -36,7 +37,7 @@ export class BruteForceGuard implements NestInterceptor {
     next: CallHandler,
   ): Promise<Observable<unknown>> {
     const request = context.switchToHttp().getRequest<Request>();
-    const ip = this.getClientIp(request);
+    const ip = getClientIp(request);
     const path = request.route?.path || request.url;
 
     const blockKey = `brute-force:block:${ip}:${path}`;
@@ -99,11 +100,4 @@ export class BruteForceGuard implements NestInterceptor {
     }
   }
 
-  private getClientIp(request: Request): string {
-    const xff = request.headers['x-forwarded-for'];
-    const forwarded = Array.isArray(xff) ? xff[0] : xff?.split(',')[0]?.trim();
-    const realIp = request.headers['x-real-ip'];
-    const real = Array.isArray(realIp) ? realIp[0] : realIp;
-    return forwarded || real || request.socket.remoteAddress || 'unknown';
-  }
 }

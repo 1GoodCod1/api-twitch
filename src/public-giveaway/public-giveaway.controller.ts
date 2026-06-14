@@ -4,11 +4,16 @@ import {
   Post,
   Param,
   Body,
+  Req,
   ValidationPipe,
   UsePipes,
+  UseInterceptors,
   BadRequestException,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
+import { BruteForceGuard } from '../common/guards/brute-force.guard.js';
+import { getClientIp } from '../common/utils/client-ip.util.js';
 import { PublicGiveawayService } from './public-giveaway.service.js';
 import {
   CreatePublicGiveawayDto,
@@ -25,11 +30,12 @@ import {
 export class PublicGiveawayController {
   constructor(private readonly service: PublicGiveawayService) {}
 
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @UseInterceptors(BruteForceGuard)
   @Post()
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
-  create(@Body() dto: CreatePublicGiveawayDto) {
-    return this.service.create(dto);
+  create(@Body() dto: CreatePublicGiveawayDto, @Req() req: Request) {
+    return this.service.create(dto, getClientIp(req));
   }
 
   @Get(':id')

@@ -40,6 +40,8 @@ export const PUBG_TTL_SEC = 6 * 60 * 60; // 6 часов
 export const PUBG_MAX_DURATION_SEC = 6 * 60 * 60;
 /** Максимум победителей за один розыгрыш. */
 export const PUBG_MAX_WINNERS = 2;
+/** Максимум одновременных активных отборов на один канал (двойной режим = 2). */
+export const PUBG_MAX_ACTIVE_PER_CHANNEL = 2;
 /** Сколько ников отдаём в снапшоте при подключении к комнате (UI-кап, в Redis хранятся все). */
 export const PUBG_NAMES_SNAPSHOT_CAP = 500;
 

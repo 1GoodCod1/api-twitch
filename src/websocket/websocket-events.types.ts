@@ -23,11 +23,8 @@ export interface StreamerChatMessagePayload {
   rejectionReason?: string;
   alreadyParticipated?: boolean;
   giveawayId?: string;
-  /** Цвет ника из IRC (hex), если пользователь задал в Twitch. */
   userColor?: string;
-  /** Пары badge/version из тега badges (moderator/1, subscriber/3000, …). */
   badges?: Array<{ name: string; version: string }>;
-  /** Разобранное тело сообщения (эмодзи, bits); если нет — клиент показывает `message` как текст. */
   messageParts?: ChatMessagePart[];
 }
 

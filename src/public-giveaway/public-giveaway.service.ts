@@ -10,9 +10,11 @@ import * as crypto from 'crypto';
 import { RedisService } from '../redis/redis.service.js';
 import { PublicService } from '../public/public.service.js';
 import { CreatePublicGiveawayDto } from './dto/public-giveaway.dto.js';
+import { PublicGiveawayAntiSpamService } from './public-giveaway-anti-spam.service.js';
 import {
   PUBG_KEYS,
   PUBG_MAX_WINNERS,
+  PUBG_MAX_ACTIVE_PER_CHANNEL,
   PUBG_MEMBER_SEP,
   PUBG_REDIS_CHANNELS,
   PUBG_MAX_RESPONSE_LEN,
@@ -38,6 +40,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
   constructor(
     private readonly redis: RedisService,
     private readonly publicService: PublicService,
+    private readonly antiSpam: PublicGiveawayAntiSpamService,
   ) {}
 
   onModuleDestroy(): void {
@@ -45,7 +48,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
     this.endTimers.clear();
   }
 
-  async create(dto: CreatePublicGiveawayDto): Promise<{
+  async create(dto: CreatePublicGiveawayDto, clientIp = 'unknown'): Promise<{
     id: string;
     ownerToken: string;
     channelId: string;
@@ -61,9 +64,18 @@ export class PublicGiveawayService implements OnModuleDestroy {
       throw new BadRequestException('Укажите ключевое слово или включите «любое сообщение»');
     }
 
-    // Резолв ника канала → channelId (app-token, ToS-safe Helix).
     const channelInput = dto.channel.replace(/^@/, '').trim();
+    this.antiSpam.assertNotBot(dto._hp);
+    this.antiSpam.assertChannelLoginFormat(channelInput);
+    await this.antiSpam.assertCanCreate(clientIp, channelInput);
+
+    // Резолв ника канала → channelId (app-token, ToS-safe Helix).
     const user = await this.publicService.findTwitchUserByUsername(channelInput);
+
+    const activeOnChannel = await this.redis.scard(PUBG_KEYS.login(user.login));
+    if (activeOnChannel >= PUBG_MAX_ACTIVE_PER_CHANNEL) {
+      throw new BadRequestException('На этом канале уже идёт отбор. Подождите завершения.');
+    }
 
     const id = crypto.randomUUID();
     const ownerToken = crypto.randomBytes(24).toString('hex');
