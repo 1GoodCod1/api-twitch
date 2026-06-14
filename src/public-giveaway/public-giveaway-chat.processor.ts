@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service.js';
 import { getBitmapOffset } from '../redis/redis-bitmap.util.js';
 import { messageMatchesKeywordAsWhole } from '../twitch-chat/chat-keyword.util.js';
@@ -7,18 +7,40 @@ import { PublicGiveawayRuntimeService } from './public-giveaway-runtime.service.
 import { PublicGiveawayService } from './public-giveaway.service.js';
 import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS, PUBG_TTL_SEC } from './public-giveaway.constants.js';
 
-/**
- * Горячий путь публичных розыгрышей: тот же принцип, что и основной процессор,
- * но без Postgres, архива чата, blocked-листа и правил. Только дедуп через Lua-bitmap
- * и публикация ника в Redis для WS. Вызывается из Bull-воркера параллельно основному.
- */
+const PUBLISH_FLUSH_MS = 250;
+const PUBLISH_BATCH_MAX = 200;
+
+interface BufferedParticipant {
+  twitchUserId: string;
+  username: string;
+}
+
 @Injectable()
-export class PublicGiveawayChatProcessor {
+export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PublicGiveawayChatProcessor.name);
+  private readonly joinBuffer = new Map<string, BufferedParticipant[]>();
+  private readonly latestCount = new Map<string, number>();
+  private flushTimer: ReturnType<typeof setInterval> | null = null;
+
   constructor(
     private readonly runtime: PublicGiveawayRuntimeService,
     private readonly redis: RedisService,
     private readonly giveawayService: PublicGiveawayService,
   ) {}
+
+  onModuleInit(): void {
+    this.flushTimer = setInterval(() => void this.flushAll(), PUBLISH_FLUSH_MS);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+    await this.flushAll();
+    this.joinBuffer.clear();
+    this.latestCount.clear();
+  }
 
   async handleChatMessage(event: ChatMessageEvent): Promise<void> {
     const activeIds = this.runtime.getActiveIdsForChannel(event.channelId);
@@ -38,9 +60,7 @@ export class PublicGiveawayChatProcessor {
 
     if (!activeIds || activeIds.size === 0) return;
 
-    await Promise.all(
-      [...activeIds].map((id) => this.registerForGiveaway(id, event)),
-    );
+    await Promise.all([...activeIds].map((id) => this.registerForGiveaway(id, event)));
   }
 
   private async registerForGiveaway(id: string, event: ChatMessageEvent): Promise<void> {
@@ -61,19 +81,37 @@ export class PublicGiveawayChatProcessor {
         [offset, member, PUBG_TTL_SEC],
       ),
     );
-    // newCount === 0 — зритель уже был в Redis (напр. после рестарта инстанса).
-    // Помечаем локально в обоих случаях, чтобы прогреть кэш и не ходить в Redis снова.
     this.runtime.markRegisteredLocally(id, event.userId);
     if (newCount <= 0) return;
 
-    await this.redis.publish(
-      PUBG_REDIS_CHANNELS.ws,
-      JSON.stringify({
-        event: 'participant-joined',
-        id,
-        payload: { twitchUserId: event.userId, username: event.username },
-        count: newCount,
-      }),
-    );
+    const buf = this.joinBuffer.get(id);
+    if (buf) buf.push({ twitchUserId: event.userId, username: event.username });
+    else this.joinBuffer.set(id, [{ twitchUserId: event.userId, username: event.username }]);
+    this.latestCount.set(id, newCount);
+
+    if ((this.joinBuffer.get(id)?.length ?? 0) >= PUBLISH_BATCH_MAX) {
+      await this.flush(id);
+    }
+  }
+
+  private async flushAll(): Promise<void> {
+    await Promise.all([...this.joinBuffer.keys()].map((id) => this.flush(id)));
+  }
+
+  private async flush(id: string): Promise<void> {
+    const participants = this.joinBuffer.get(id);
+    if (!participants || participants.length === 0) return;
+    this.joinBuffer.set(id, []);
+    const count = this.latestCount.get(id) ?? participants.length;
+    try {
+      await this.redis.publish(
+        PUBG_REDIS_CHANNELS.ws,
+        JSON.stringify({ event: 'participants-joined', id, payload: participants, count }),
+      );
+    } catch (err) {
+      this.logger.warn(
+        `participants-joined publish failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 }
