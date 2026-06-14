@@ -99,6 +99,22 @@ model StreamerInvite {
   @@index([usedAt])
 }
 
+/// Учётка-«читатель» для чтения чата через EventSub (channel.chat.message).
+/// Одна строка на инстанс: токен бот-аккаунта со scope user:read:chat.
+/// Только чтение публичного чата — ничего не пишет. Токен шифруется CryptoService.
+model BotCredential {
+  id             String    @id @default(uuid())
+  twitchUserId   String    @unique
+  twitchUsername String
+  accessToken    String    @db.Text
+  refreshToken   String    @db.Text
+  scopes         String?
+  expiresIn      Int?
+  obtainedAt     DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
 model Giveaway {
   id                String    @id @default(uuid())
   streamerId        String

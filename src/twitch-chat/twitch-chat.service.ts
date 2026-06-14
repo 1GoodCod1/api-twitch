@@ -9,10 +9,6 @@ import type { ChatMessageEvent } from './chat-message-event.types.js';
 
 export type { ChatMessageEvent } from './chat-message-event.types.js';
 
-/**
- * Оркестратор: жизненный цикл, Bull worker, публичные методы для остального приложения.
- * Логика разнесена по GiveawayChatRuntimeService, ChatMessageArchiveService, Redis listener, Processor.
- */
 @Processor('chat-messages')
 @Injectable()
 export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
@@ -34,8 +30,7 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     await this.archive.shutdown();
     this.runtime.clearAll();
   }
-
-  /** Метрики архивного буфера для monitoring эндпоинта. */
+  
   getChatBufferStats(): { size: number; dropped: number } {
     return this.archive.getChatBufferStats();
   }

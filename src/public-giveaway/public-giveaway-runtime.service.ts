@@ -1,0 +1,196 @@
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { RedisService } from '../redis/redis.service.js';
+import {
+  PUBG_KEYS,
+  PUBG_REDIS_CHANNELS,
+  type PublicGiveawayMeta,
+  type PublicGiveawayRuntimeMeta,
+} from './public-giveaway.constants.js';
+
+@Injectable()
+export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(PublicGiveawayRuntimeService.name);
+  private readonly activeByChannel = new Map<string, Set<string>>();
+  private readonly metaById = new Map<string, PublicGiveawayRuntimeMeta>();
+  private readonly registeredByGiveaway = new Map<string, Set<string>>();
+  private readonly pendingWinnersByGiveaway = new Map<string, Set<string>>();
+  private readonly awaitingResponseIds = new Set<string>();
+  private readonly channelIdByGiveaway = new Map<string, string>();
+  private eventsCallback?: (message: string) => void;
+
+  constructor(private readonly redis: RedisService) {}
+
+  async onModuleInit(): Promise<void> {
+    this.eventsCallback = (raw: string) => this.handleEvent(raw);
+    await this.redis.subscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
+    await this.loadActive();
+    await this.loadAwaitingResponses();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.eventsCallback) {
+      await this.redis.unsubscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
+      this.eventsCallback = undefined;
+    }
+    this.activeByChannel.clear();
+    this.metaById.clear();
+    this.registeredByGiveaway.clear();
+    this.pendingWinnersByGiveaway.clear();
+    this.awaitingResponseIds.clear();
+    this.channelIdByGiveaway.clear();
+  }
+
+  getActiveIdsForChannel(channelId: string): Set<string> | undefined {
+    return this.activeByChannel.get(channelId);
+  }
+
+  getAwaitingResponseIdsForChannel(channelId: string): Set<string> {
+    const out = new Set<string>();
+    for (const id of this.awaitingResponseIds) {
+      if (this.channelIdByGiveaway.get(id) === channelId) out.add(id);
+    }
+    return out;
+  }
+
+  setAwaitingChatWinners(giveawayId: string, channelId: string, twitchUserIds: readonly string[]): void {
+    const s = new Set(twitchUserIds.filter(Boolean));
+    if (s.size === 0) {
+      this.pendingWinnersByGiveaway.delete(giveawayId);
+      this.awaitingResponseIds.delete(giveawayId);
+      this.channelIdByGiveaway.delete(giveawayId);
+    } else {
+      this.pendingWinnersByGiveaway.set(giveawayId, s);
+      this.awaitingResponseIds.add(giveawayId);
+      this.channelIdByGiveaway.set(giveawayId, channelId);
+    }
+  }
+
+  clearPendingWinnersForGiveaway(giveawayId: string): void {
+    this.pendingWinnersByGiveaway.delete(giveawayId);
+    this.awaitingResponseIds.delete(giveawayId);
+    this.channelIdByGiveaway.delete(giveawayId);
+  }
+
+  isWinnerAwaitingChatResponse(giveawayId: string, twitchUserId: string): boolean {
+    return this.pendingWinnersByGiveaway.get(giveawayId)?.has(twitchUserId) ?? false;
+  }
+
+  getMeta(id: string): PublicGiveawayRuntimeMeta | undefined {
+    return this.metaById.get(id);
+  }
+
+  /** Уже зарегистрирован на этом инстансе (горячий кэш) — можно пропустить Redis. */
+  isRegisteredLocally(giveawayId: string, twitchUserId: string): boolean {
+    return this.registeredByGiveaway.get(giveawayId)?.has(twitchUserId) ?? false;
+  }
+
+  /** Помечает зрителя как зарегистрированного (или подтверждённого Redis) в кэше инстанса. */
+  markRegisteredLocally(giveawayId: string, twitchUserId: string): void {
+    if (!twitchUserId) return;
+    let set = this.registeredByGiveaway.get(giveawayId);
+    if (!set) {
+      set = new Set<string>();
+      this.registeredByGiveaway.set(giveawayId, set);
+    }
+    set.add(twitchUserId);
+  }
+
+  register(meta: PublicGiveawayRuntimeMeta): void {
+    this.metaById.set(meta.id, meta);
+    let set = this.activeByChannel.get(meta.channelId);
+    if (!set) {
+      set = new Set<string>();
+      this.activeByChannel.set(meta.channelId, set);
+    }
+    set.add(meta.id);
+  }
+
+  unregister(id: string): void {
+    const meta = this.metaById.get(id);
+    this.metaById.delete(id);
+    this.registeredByGiveaway.delete(id);
+    if (!meta) return;
+    const set = this.activeByChannel.get(meta.channelId);
+    if (set) {
+      set.delete(id);
+      if (set.size === 0) this.activeByChannel.delete(meta.channelId);
+    }
+  }
+
+  private handleEvent(raw: string): void {
+    try {
+      const data = JSON.parse(raw) as {
+        event?: string;
+        id?: string;
+        meta?: PublicGiveawayRuntimeMeta;
+        channelId?: string;
+        twitchUserIds?: string[];
+      };
+      if (data.event === 'pubg-started' && data.meta) {
+        this.register(data.meta);
+      } else if (data.event === 'pubg-ended' && data.id) {
+        this.unregister(data.id);
+      } else if (data.event === 'pubg-winner-selected' && data.id && data.channelId && data.twitchUserIds) {
+        this.setAwaitingChatWinners(data.id, data.channelId, data.twitchUserIds);
+      }
+    } catch (err) {
+      this.logger.warn(`pubg:events parse error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Перезагрузка активных розыгрышей из Redis (после старта инстанса). */
+  private async loadActive(): Promise<void> {
+    try {
+      const ids = await this.redis.smembers(PUBG_KEYS.active);
+      for (const id of ids) {
+        const raw = await this.redis.get(PUBG_KEYS.meta(id));
+        if (!raw) {
+          await this.redis.srem(PUBG_KEYS.active, id);
+          continue;
+        }
+        const meta = JSON.parse(raw) as PublicGiveawayMeta;
+        if (meta.status !== 'active') continue;
+        this.register({
+          id: meta.id,
+          channelId: meta.channelId,
+          channelLogin: meta.channelLogin,
+          keywords: meta.keywords,
+          anyMessage: meta.anyMessage,
+          winnersCount: meta.winnersCount,
+        });
+      }
+      if (this.metaById.size > 0) {
+        this.logger.log(`Loaded ${this.metaById.size} active public giveaways`);
+      }
+    } catch (err) {
+      this.logger.warn(`loadActive failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Восстанавливает ожидание ответа победителя после рестарта инстанса. */
+  private async loadAwaitingResponses(): Promise<void> {
+    try {
+      const ids = await this.redis.smembers(PUBG_KEYS.awaiting);
+      for (const id of ids) {
+        const [metaRaw, drawRaw] = await Promise.all([
+          this.redis.get(PUBG_KEYS.meta(id)),
+          this.redis.get(PUBG_KEYS.draw(id)),
+        ]);
+        if (!metaRaw || !drawRaw) {
+          await this.redis.srem(PUBG_KEYS.awaiting, id);
+          continue;
+        }
+        const meta = JSON.parse(metaRaw) as PublicGiveawayMeta;
+        const draw = JSON.parse(drawRaw) as { winners?: Array<{ twitchUserId?: string }> };
+        const twitchUserIds = (draw.winners ?? []).map((w) => w.twitchUserId).filter(Boolean) as string[];
+        if (twitchUserIds.length === 0) {
+          await this.redis.srem(PUBG_KEYS.awaiting, id);
+          continue;
+        }
+        this.setAwaitingChatWinners(id, meta.channelId, twitchUserIds);
+      }
+    } catch (err) {
+      this.logger.warn(`loadAwaitingResponses failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}

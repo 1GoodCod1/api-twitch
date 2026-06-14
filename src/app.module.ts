@@ -21,6 +21,8 @@ import { NotesModule } from './notes/notes.module.js';
 import { AiAnalysisModule } from './ai-analysis/ai-analysis.module.js';
 import { WebsocketModule } from './websocket/websocket.module.js';
 import { PublicModule } from './public/public.module.js';
+import { PublicGiveawayModule } from './public-giveaway/public-giveaway.module.js';
+import { BotChatModule } from './bot-chat/bot-chat.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { MonitoringModule } from './monitoring/monitoring.module.js';
 import { StreamerInvitesModule } from './streamer-invites/streamer-invites.module.js';
@@ -68,6 +70,8 @@ import configuration from './config/configuration.js';
     AiAnalysisModule,
     WebsocketModule,
     PublicModule,
+    PublicGiveawayModule,
+    BotChatModule,
     StreamerInvitesModule,
     StreamerBlockedUsersModule,
     ExtensionModule,

@@ -16,6 +16,8 @@ import { WebsocketModule } from '../websocket/websocket.module.js';
 import { TwitchModule } from '../twitch/twitch.module.js';
 import { WinnersModule } from '../winners/winners.module.js';
 import { StreamerBlockedUsersModule } from '../streamer-blocked-users/streamer-blocked-users.module.js';
+import { PublicGiveawayModule } from '../public-giveaway/public-giveaway.module.js';
+import { BotChatModule } from '../bot-chat/bot-chat.module.js';
 
 @Module({
   imports: [
@@ -28,6 +30,8 @@ import { StreamerBlockedUsersModule } from '../streamer-blocked-users/streamer-b
     TwitchModule,
     WinnersModule,
     StreamerBlockedUsersModule,
+    PublicGiveawayModule,
+    BotChatModule,
   ],
   controllers: [TwitchChatController],
   providers: [

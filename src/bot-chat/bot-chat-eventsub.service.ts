@@ -1,0 +1,205 @@
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { ApiClient } from '@twurple/api';
+import { EventSubWsListener } from '@twurple/eventsub-ws';
+import { RedisService } from '../redis/redis.service.js';
+import { BotAuthService } from './bot-auth.service.js';
+import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
+import {
+  PUBG_KEYS,
+  PUBG_REDIS_CHANNELS,
+  type PublicGiveawayMeta,
+} from '../public-giveaway/public-giveaway.constants.js';
+
+type ChatSub = ReturnType<EventSubWsListener['onChannelChatMessage']>;
+
+/**
+ * Чтение чата публичных розыгрышей через EventSub WebSocket на токене бот-аккаунта.
+ * Надёжная доставка (без семплинга IRC) — правильный путь для 60k+ онлайна.
+ * Подписка на channel.chat.message создаётся при старте публичного розыгрыша и
+ * снимается, когда на канале не осталось активных. Сообщения идут в тот же
+ * publicProcessor (Lua-регистрация) — остальная механика без изменений.
+ */
+@Injectable()
+export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(BotChatEventSubService.name);
+  private listener: EventSubWsListener | null = null;
+  private botUserId: string | null = null;
+  private readonly subs = new Map<string, ChatSub>();
+  /** channelId -> активные giveawayId (для ref-count подписки). */
+  private readonly channelGiveaways = new Map<string, Set<string>>();
+  private eventsCallback?: (message: string) => void;
+
+  constructor(
+    private readonly redis: RedisService,
+    private readonly botAuth: BotAuthService,
+    private readonly publicProcessor: PublicGiveawayChatProcessor,
+  ) {}
+
+  /** Активен ли EventSub-путь (бот авторизован, listener поднят). IRC использует как фолбэк. */
+  isActive(): boolean {
+    return !!this.listener && !!this.botUserId;
+  }
+
+  /** Краткий статус listener'а для диагностики. */
+  getStatus(): { active: boolean; botUserId: string | null; subscribedChannels: number } {
+    return {
+      active: this.isActive(),
+      botUserId: this.botUserId,
+      subscribedChannels: this.subs.size,
+    };
+  }
+
+  /** Перезапуск listener'а после (пере)авторизации бота — без рестарта приложения. */
+  async reload(): Promise<void> {
+    for (const sub of this.subs.values()) {
+      try {
+        sub.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.subs.clear();
+    this.channelGiveaways.clear();
+    if (this.listener) {
+      try {
+        await this.listener.stop();
+      } catch {
+        /* ignore */
+      }
+      this.listener = null;
+    }
+    this.botUserId = null;
+    await this.buildListener();
+    if (this.isActive()) await this.resyncActiveChannels();
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (process.env.NODE_ENV === 'test') return;
+    await this.buildListener();
+    this.eventsCallback = (message: string) => this.handleEvent(message);
+    await this.redis.subscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
+    if (this.isActive()) await this.resyncActiveChannels();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.eventsCallback) {
+      await this.redis.unsubscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
+      this.eventsCallback = undefined;
+    }
+    for (const sub of this.subs.values()) {
+      try {
+        sub.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.subs.clear();
+    this.channelGiveaways.clear();
+    if (this.listener) {
+      await this.listener.stop();
+      this.listener = null;
+    }
+  }
+
+  private async buildListener(): Promise<void> {
+    try {
+      const built = await this.botAuth.buildAuthProvider();
+      if (!built) {
+        this.logger.warn(
+          'Бот-читатель не авторизован — EventSub-чат выключен (используется IRC-фолбэк). ' +
+            'Открой /auth/bot/twitch (в инкогнито, под бот-аккаунтом) и нажми Authorize.',
+        );
+        return;
+      }
+      this.botUserId = built.userId;
+      const apiClient = new ApiClient({ authProvider: built.authProvider });
+      this.listener = new EventSubWsListener({ apiClient });
+      await this.listener.start();
+      this.logger.log(`EventSub chat listener запущен (bot userId ${this.botUserId})`);
+    } catch (err) {
+      this.logger.error(`buildListener failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.listener = null;
+      this.botUserId = null;
+    }
+  }
+
+  private handleEvent(raw: string): void {
+    try {
+      const data = JSON.parse(raw) as { event?: string; id?: string; channelId?: string };
+      if (!data.channelId || !data.id) return;
+
+      if (data.event === 'pubg-started') {
+        let set = this.channelGiveaways.get(data.channelId);
+        if (!set) {
+          set = new Set<string>();
+          this.channelGiveaways.set(data.channelId, set);
+        }
+        const wasEmpty = set.size === 0;
+        set.add(data.id);
+        if (wasEmpty) this.subscribeChannel(data.channelId);
+      } else if (data.event === 'pubg-ended') {
+        const set = this.channelGiveaways.get(data.channelId);
+        if (!set) return;
+        set.delete(data.id);
+        if (set.size === 0) {
+          this.channelGiveaways.delete(data.channelId);
+          this.unsubscribeChannel(data.channelId);
+        }
+      }
+    } catch (err) {
+      this.logger.warn(`pubg:events parse error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private subscribeChannel(channelId: string): void {
+    if (!this.listener || !this.botUserId || this.subs.has(channelId)) return;
+    const sub = this.listener.onChannelChatMessage(channelId, this.botUserId, (e) => {
+      void this.publicProcessor
+        .handleChatMessage({
+          userId: e.chatterId,
+          username: e.chatterDisplayName || e.chatterName,
+          message: e.messageText,
+          channelId: e.broadcasterId,
+          timestamp: new Date(),
+        })
+        .catch((err: unknown) => this.logger.warn('eventsub chat handler error', err));
+    });
+    this.subs.set(channelId, sub);
+    this.logger.log(`EventSub chat subscribed: channel ${channelId}`);
+  }
+
+  private unsubscribeChannel(channelId: string): void {
+    const sub = this.subs.get(channelId);
+    if (!sub) return;
+    try {
+      sub.stop();
+    } catch {
+      /* ignore */
+    }
+    this.subs.delete(channelId);
+    this.logger.log(`EventSub chat unsubscribed: channel ${channelId}`);
+  }
+
+  /** После рестарта: переподписываемся на каналы активных публичных розыгрышей. */
+  private async resyncActiveChannels(): Promise<void> {
+    try {
+      const ids = await this.redis.smembers(PUBG_KEYS.active);
+      for (const id of ids) {
+        const raw = await this.redis.get(PUBG_KEYS.meta(id));
+        if (!raw) continue;
+        const meta = JSON.parse(raw) as PublicGiveawayMeta;
+        if (meta.status !== 'active') continue;
+        let set = this.channelGiveaways.get(meta.channelId);
+        if (!set) {
+          set = new Set<string>();
+          this.channelGiveaways.set(meta.channelId, set);
+        }
+        const wasEmpty = set.size === 0;
+        set.add(meta.id);
+        if (wasEmpty) this.subscribeChannel(meta.channelId);
+      }
+    } catch (err) {
+      this.logger.warn(`resyncActiveChannels failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}

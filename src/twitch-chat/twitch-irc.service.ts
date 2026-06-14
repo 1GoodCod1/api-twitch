@@ -11,6 +11,11 @@ import type { ChatMessageEvent } from './twitch-chat.service.js';
 import { EventSubWsListener } from '@twurple/eventsub-ws';
 import { ApiClient } from '@twurple/api';
 import type { AppTokenAuthProvider } from '@twurple/auth';
+import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS } from '../public-giveaway/public-giveaway.constants.js';
+import { PublicGiveawayRuntimeService } from '../public-giveaway/public-giveaway-runtime.service.js';
+import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
+import { GiveawayChatRuntimeService } from './giveaway-chat-runtime.service.js';
+import { BotChatEventSubService } from '../bot-chat/bot-chat-eventsub.service.js';
 
 @Injectable()
 export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
@@ -112,12 +117,18 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
   /** Сохраняем ссылку на колбэк Redis подписки для корректной отписки */
   private giveawayEventsCallback?: (message: string) => void;
+  /** Колбэк публичных (эфемерных) розыгрышей: join/part канала по pubg:events. */
+  private pubgEventsCallback?: (message: string) => void;
 
   constructor(
     @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
     private redisService: RedisService,
     private prisma: PrismaService,
     private configService: ConfigService,
+    private publicRuntime: PublicGiveawayRuntimeService,
+    private publicProcessor: PublicGiveawayChatProcessor,
+    private giveawayRuntime: GiveawayChatRuntimeService,
+    private botChat: BotChatEventSubService,
   ) {}
 
   async onModuleInit() {
@@ -158,14 +169,36 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         if (!channelId) return;
 
         const trimmedText = text.trim();
-        const timestamp = new Date();
-
-        // Сообщения в панель стримера идут только из Bull → emitChatMessageToStreamerOnly,
-        // иначе дубли: здесь + worker одновременно слали chat-message в room streamer:*.
-
         const userInfo = msg.userInfo;
-        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({ name, version }));
+        const username = userInfo.displayName || userInfo.userName;
 
+        // ───────────────────────────────────────────────────────────────────
+        // FAST PATH (публичные эфемерные розыгрыши): обрабатываем ИНЛАЙН, без Bull
+        // и без парсинга эмодзи/бейджей. На firehose 60k+ это критично: дешёвая
+        // in-memory проверка ключа + один атомарный Lua, никакого backlog очереди.
+        // ───────────────────────────────────────────────────────────────────
+        // Если активен EventSub-бот — публичный чат читает он (надёжнее IRC), пропускаем.
+        const publicIds = this.publicRuntime.getActiveIdsForChannel(channelId);
+        if (publicIds && publicIds.size > 0 && !this.botChat.isActive()) {
+          void this.publicProcessor
+            .handleChatMessage({
+              userId: userInfo.userId,
+              username,
+              message: trimmedText,
+              channelId,
+              timestamp: new Date(),
+            })
+            .catch((err: unknown) => this.logger.warn('public fast-path error', err));
+        }
+
+        // ───────────────────────────────────────────────────────────────────
+        // DB-путь (розыгрыши стримера с панелью чата): только если для канала есть
+        // активный розыгрыш в БД. Иначе тяжёлый парсинг + Bull для firehose не нужен.
+        // ───────────────────────────────────────────────────────────────────
+        const dbIds = this.giveawayRuntime.getActiveGiveawayIdsForChannel(channelId);
+        if (!dbIds || dbIds.size === 0) return;
+
+        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({ name, version }));
         const rawParts = parseChatMessage(
           trimmedText,
           msg.emoteOffsets,
@@ -178,16 +211,16 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
         const event: ChatMessageEvent = {
           userId: userInfo.userId,
-          username: userInfo.displayName || userInfo.userName,
+          username,
           message: trimmedText,
           channelId,
-          timestamp,
+          timestamp: new Date(),
           userColor: userInfo.color,
           badges: badges.length > 0 ? badges : undefined,
           messageParts,
         };
 
-        this.chatQueue.add(event, { removeOnComplete: 100, removeOnFail: 1_000 }).catch((err: unknown) =>
+        this.chatQueue.add(event, { removeOnComplete: true, removeOnFail: 100 }).catch((err: unknown) =>
           this.logger.warn('chat queue add error', err)
         );
       });
@@ -240,6 +273,35 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         }
       };
       await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
+
+      // Публичные эфемерные розыгрыши: join/part канала по их событиям.
+      this.pubgEventsCallback = (raw: string) => {
+        try {
+          const data = JSON.parse(raw) as {
+            event?: string;
+            channelId?: string;
+            channelLogin?: string;
+            loginHasMore?: boolean;
+          };
+          if (data.event === 'pubg-started' && data.channelId && data.channelLogin) {
+            const login = data.channelLogin.toLowerCase();
+            this.loginToChannelId.set(login, data.channelId);
+            // Если EventSub-бот активен — он читает публичный чат, IRC не джойним.
+            if (!this.botChat.isActive()) {
+              void this.joinChannel(login);
+            }
+          } else if (data.event === 'pubg-ended' && data.channelLogin) {
+            const login = data.channelLogin.toLowerCase();
+            const stillRealGiveaway = [...this.giveawayIdToLogin.values()].includes(login);
+            if (!data.loginHasMore && !stillRealGiveaway) {
+              void this.partChannel(login);
+            }
+          }
+        } catch (e) {
+          this.logger.warn('pubg:events parse error', e);
+        }
+      };
+      await this.redisService.subscribe(PUBG_REDIS_CHANNELS.events, this.pubgEventsCallback);
     } catch (error) {
       this.logger.error('Failed to initialize Twitch Chat:', error);
     }
@@ -334,6 +396,24 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error('Error rejoining active channels:', error);
     }
+
+    // Публичные эфемерные розыгрыши хранят активные каналы в Redis (нет строк в БД).
+    // При активном EventSub-боте публичный чат читает он — IRC переподключать не нужно.
+    try {
+      if (this.botChat.isActive()) return;
+      const members = await this.redisService.smembers(PUBG_KEYS.channels);
+      for (const m of members) {
+        const sep = m.indexOf(PUBG_MEMBER_SEP);
+        if (sep === -1) continue;
+        const login = m.slice(0, sep).toLowerCase();
+        const channelId = m.slice(sep + 1);
+        if (!login || !channelId) continue;
+        this.loginToChannelId.set(login, channelId);
+        await this.joinChannel(login);
+      }
+    } catch (error) {
+      this.logger.error('Error rejoining public giveaway channels:', error);
+    }
   }
 
   private cleanup(): void {
@@ -422,16 +502,20 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
     }
+    if (this.pubgEventsCallback) {
+      await this.redisService.unsubscribe(PUBG_REDIS_CHANNELS.events, this.pubgEventsCallback);
+      this.pubgEventsCallback = undefined;
+    }
     
     this.cleanup();
     
     if (this.eventSubListener) {
-      await this.eventSubListener.stop();
+      this.eventSubListener.stop();
       this.eventSubListener = null;
     }
     
     if (this.chatClient) {
-      await this.chatClient.quit();
+      this.chatClient.quit();
       this.chatClient = null;
     }
   }
