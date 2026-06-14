@@ -23,12 +23,14 @@ export class PublicGiveawayMetricsService implements OnModuleInit, OnModuleDestr
   private timer: ReturnType<typeof setInterval> | null = null;
 
   // Окно (сбрасывается каждые REPORT_MS).
-  private recv = 0;
+  private recvEventsub = 0;
+  private recvIrc = 0;
   private regEventsub = 0;
   private regIrc = 0;
 
   // Тоталы за всё время жизни процесса.
-  private totalRecv = 0;
+  private totalRecvEventsub = 0;
+  private totalRecvIrc = 0;
   private totalRegEventsub = 0;
   private totalRegIrc = 0;
 
@@ -42,9 +44,14 @@ export class PublicGiveawayMetricsService implements OnModuleInit, OnModuleDestr
   }
 
   /** Сообщение дошло до пути регистрации (есть активный розыгрыш на канале). */
-  received(): void {
-    this.recv++;
-    this.totalRecv++;
+  received(source: RegSource): void {
+    if (source === 'irc') {
+      this.recvIrc++;
+      this.totalRecvIrc++;
+    } else {
+      this.recvEventsub++;
+      this.totalRecvEventsub++;
+    }
   }
 
   /** Новая (не дубль) регистрация — этот источник увидел юзера первым. */
@@ -59,19 +66,22 @@ export class PublicGiveawayMetricsService implements OnModuleInit, OnModuleDestr
   }
 
   private report(): void {
+    const recv = this.recvEventsub + this.recvIrc;
     const reg = this.regEventsub + this.regIrc;
-    if (this.recv === 0 && reg === 0) return; // тихо, когда розыгрышей нет
+    if (recv === 0 && reg === 0) return; // тихо, когда розыгрышей нет
 
     const perSec = (n: number) => (n / (REPORT_MS / 1000)).toFixed(1);
+    const totalRecv = this.totalRecvEventsub + this.totalRecvIrc;
     const totalReg = this.totalRegEventsub + this.totalRegIrc;
     this.logger.log(
-      `pubg/10s: recv=${this.recv} (${perSec(this.recv)}/s) ` +
+      `pubg/10s: recv=${recv} (${perSec(recv)}/s) [eventsub=${this.recvEventsub} irc=${this.recvIrc}] ` +
         `reg=${reg} [eventsub=${this.regEventsub} irc=${this.regIrc}] | ` +
-        `totals: recv=${this.totalRecv} reg=${totalReg} ` +
-        `[eventsub=${this.totalRegEventsub} irc=${this.totalRegIrc}]`,
+        `totals: recv=${totalRecv} [eventsub=${this.totalRecvEventsub} irc=${this.totalRecvIrc}] ` +
+        `reg=${totalReg} [eventsub=${this.totalRegEventsub} irc=${this.totalRegIrc}]`,
     );
 
-    this.recv = 0;
+    this.recvEventsub = 0;
+    this.recvIrc = 0;
     this.regEventsub = 0;
     this.regIrc = 0;
   }

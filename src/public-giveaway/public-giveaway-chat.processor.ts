@@ -61,7 +61,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
 
     if (!activeIds || activeIds.size === 0) return;
 
-    this.metrics.received();
+    this.metrics.received(source);
     await Promise.all([...activeIds].map((id) => this.registerForGiveaway(id, event, source)));
   }
 
