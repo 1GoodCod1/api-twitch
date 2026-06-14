@@ -1,6 +1,5 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service.js';
-import { getBitmapOffset } from '../redis/redis-bitmap.util.js';
 import { messageMatchesKeywordAsWhole } from '../twitch-chat/chat-keyword.util.js';
 import type { ChatMessageEvent } from '../twitch-chat/chat-message-event.types.js';
 import { PublicGiveawayRuntimeService } from './public-giveaway-runtime.service.js';
@@ -72,13 +71,12 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
       meta.anyMessage || meta.keywords.some((kw) => messageMatchesKeywordAsWhole(kw, event.message));
     if (!matched) return;
 
-    const offset = getBitmapOffset(event.userId);
     const member = `${event.userId}${PUBG_MEMBER_SEP}${event.username}`;
     const newCount = Number(
       await this.redis.evalScript(
         'pubg-register',
-        [PUBG_KEYS.bitmap(id), PUBG_KEYS.names(id)],
-        [offset, member, PUBG_TTL_SEC],
+        [PUBG_KEYS.ids(id), PUBG_KEYS.names(id)],
+        [event.userId, member, PUBG_TTL_SEC],
       ),
     );
     this.runtime.markRegisteredLocally(id, event.userId);

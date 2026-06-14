@@ -13,13 +13,9 @@ export const PUBG_REDIS_CHANNELS = {
 
 /** Построители Redis-ключей. */
 export const PUBG_KEYS = {
-  /** JSON-мета розыгрыша (вкл. ownerToken). */
   meta: (id: string) => `pubg:meta:${id}`,
-  /** Bitmap дедупликации участников. */
-  bitmap: (id: string) => `pubg:bitmap:${id}`,
-  /** SET ников участников: члены `"{twitchUserId}\t{username}"`. */
+  ids: (id: string) => `pubg:ids:${id}`,
   names: (id: string) => `pubg:names:${id}`,
-  /** SET id активных розыгрышей канала-логина — для расчёта «есть ли ещё активные» при part. */
   login: (login: string) => `pubg:login:${login}`,
   /** Глобальный индекс активных id — для перезагрузки runtime после рестарта. */
   active: 'pubg:active',
@@ -42,8 +38,9 @@ export const PUBG_MAX_DURATION_SEC = 6 * 60 * 60;
 export const PUBG_MAX_WINNERS = 2;
 /** Максимум одновременных активных отборов на один канал (двойной режим = 2). */
 export const PUBG_MAX_ACTIVE_PER_CHANNEL = 2;
-/** Сколько ников отдаём в снапшоте при подключении к комнате (UI-кап, в Redis хранятся все). */
-export const PUBG_NAMES_SNAPSHOT_CAP = 500;
+/** Сколько ников отдаём в снапшоте при подключении к комнате (UI-кап, в Redis хранятся все).
+ *  Держим чуть выше фронтового DISPLAY_CAP (150) — лишнее по сети не гоняем. */
+export const PUBG_NAMES_SNAPSHOT_CAP = 200;
 
 export type PublicGiveawayStatus = 'active' | 'ended';
 
