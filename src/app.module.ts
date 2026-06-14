@@ -9,6 +9,7 @@ import { LoggingInterceptor } from './common/interceptors/logging.interceptor.js
 import { CryptoModule } from './common/crypto/crypto.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { RedisModule } from './redis/redis.module.js';
+import { buildRedisConnectionOptions } from './redis/redis-connection.util.js';
 import { UsersModule } from './users/users.module.js';
 import { StreamersModule } from './streamers/streamers.module.js';
 import { GiveawaysModule } from './giveaways/giveaways.module.js';
@@ -45,12 +46,9 @@ import configuration from './config/configuration.js';
     ]),
     BullModule.forRootAsync({
       imports: [ConfigModule],
+      // standalone или Sentinel (HA) — общий билдер, чтобы Bull переключался при failover'е.
       useFactory: (config: ConfigService) => ({
-        redis: {
-          host: config.get<string>('REDIS_HOST') || 'localhost',
-          port: config.get<number>('REDIS_PORT') || 6379,
-          password: config.get<string>('REDIS_PASSWORD') || undefined,
-        },
+        redis: buildRedisConnectionOptions(config),
       }),
       inject: [ConfigService],
     }),

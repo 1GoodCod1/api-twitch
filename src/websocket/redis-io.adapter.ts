@@ -4,6 +4,7 @@ import { createAdapter } from '@socket.io/redis-adapter';
 import { Redis } from 'ioredis';
 import { ConfigService } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
+import { buildRedisConnectionOptions, isSentinelMode } from '../redis/redis-connection.util.js';
 
 export class RedisIoAdapter extends IoAdapter {
   private adapterConstructor: any;
@@ -14,14 +15,16 @@ export class RedisIoAdapter extends IoAdapter {
   }
 
   async connectToRedis(): Promise<void> {
-    const host = this.configService.get<string>('REDIS_HOST') || 'localhost';
-    const port = this.configService.get<number>('REDIS_PORT') || 6379;
-    const password = this.configService.get<string>('REDIS_PASSWORD') || undefined;
-
-    this.logger.log(`Connecting Socket.IO Redis adapter to ${host}:${port}...`);
+    // standalone или Sentinel (HA) — общий билдер, чтобы адаптер переключался при failover'е.
+    const base = buildRedisConnectionOptions(this.configService);
+    this.logger.log(
+      isSentinelMode(this.configService)
+        ? 'Connecting Socket.IO Redis adapter via Sentinel...'
+        : `Connecting Socket.IO Redis adapter to ${base.host}:${base.port}...`,
+    );
 
     try {
-      const options = { host, port, password, retryStrategy: (times: number) => Math.min(times * 100, 3000) };
+      const options = { ...base, retryStrategy: (times: number) => Math.min(times * 100, 3000) };
       const pubClient = new Redis(options);
       const subClient = pubClient.duplicate();
 

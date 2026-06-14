@@ -1,4 +1,4 @@
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
@@ -11,9 +11,14 @@ import { resolveCorsOrigins } from './bootstrap/resolve-cors-origins.js';
 import { setupExpressMiddleware } from './bootstrap/setup-express-middleware.js';
 import { setupTrustProxy } from './bootstrap/setup-trust-proxy.js';
 import { RedisIoAdapter } from './websocket/redis-io.adapter.js';
+import { probeSentinelOrFallback } from './redis/redis-connection.util.js';
 
 async function bootstrap(): Promise<void> {
   const startedAt = Date.now();
+
+  // HA-fallback: если Sentinel недоступен при старте — снимаем REDIS_SENTINELS,
+  // и весь стек поднимется на standalone REDIS_HOST (до создания Nest-приложения).
+  await probeSentinelOrFallback(new Logger('RedisBootstrap'));
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,

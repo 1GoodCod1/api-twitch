@@ -1,7 +1,8 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Redis, type RedisOptions } from 'ioredis';
+import { Redis } from 'ioredis';
 import { LuaScriptLoader, getLuaScriptLoader } from './lua-script-loader.js';
+import { buildRedisConnectionOptions, isSentinelMode } from './redis-connection.util.js';
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -12,13 +13,17 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private luaScriptLoader: LuaScriptLoader;
 
   constructor(private configService: ConfigService) {
-    const redisConfig = this.buildRedisOptions();
+    const redisConfig = buildRedisConnectionOptions(configService);
+    if (isSentinelMode(configService)) {
+      this.logger.log(
+        `Redis Sentinel mode: master=${configService.get<string>('REDIS_SENTINEL_MASTER') || 'mymaster'}`,
+      );
+    }
 
     this.client = new Redis(redisConfig);
     this.subscriber = new Redis(redisConfig);
     this.publisher = new Redis(redisConfig);
-    
-    // Предотвращаем падение процесса при ошибках подключения (unhandled error event)
+
     const handleError = (clientName: string) => (err: any) => {
       this.logger.error(`Redis client [${clientName}] error: ${err.message}`);
     };
@@ -28,45 +33,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     this.publisher.on('error', handleError('publisher'));
 
     this.luaScriptLoader = getLuaScriptLoader();
-  }
-
-  /**
-   * Собирает конфигурацию ioredis: standalone или Sentinel (HA).
-   *
-   * Sentinel режим включается через env `REDIS_SENTINELS="host1:26379,host2:26379,host3:26379"`.
-   * При failover ioredis сам переключается на новый master — никаких ручных действий.
-   * Если переменная не задана — работает в standalone режиме (текущее поведение).
-   */
-  private buildRedisOptions(): RedisOptions {
-    const sentinelsEnv = this.configService.get<string>('REDIS_SENTINELS');
-    const password = this.configService.get<string>('REDIS_PASSWORD') || undefined;
-
-    if (sentinelsEnv && sentinelsEnv.trim()) {
-      const sentinels = sentinelsEnv
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((hp) => {
-          const [host, port] = hp.split(':');
-          return { host, port: parseInt(port || '26379', 10) };
-        });
-      const masterName = this.configService.get<string>('REDIS_SENTINEL_MASTER') || 'mymaster';
-      this.logger.log(
-        `Redis Sentinel mode: master=${masterName}, sentinels=${sentinels.length}`,
-      );
-      return {
-        sentinels,
-        name: masterName,
-        password,
-        sentinelPassword: this.configService.get<string>('REDIS_SENTINEL_PASSWORD') || password,
-      };
-    }
-
-    return {
-      host: this.configService.get<string>('REDIS_HOST') || 'localhost',
-      port: this.configService.get<number>('REDIS_PORT') || 6379,
-      password,
-    };
   }
 
   async onModuleInit() {
@@ -148,19 +114,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.scard(key);
   }
 
-  /**
-   * Возвращает случайный элемент из SET (O(1)).
-   * Для выбора победителя: пул 100k+ участников → SRANDMEMBER быстрее чем
-   * ORDER BY random() в Postgres (который даёт O(N) seq scan).
-   */
   async srandmember(key: string): Promise<string | null> {
     return this.client.srandmember(key);
   }
 
-  /**
-   * Возвращает N случайных элементов из SET (с дубликатами при отрицательном count).
-   * Используем положительный count — уникальные элементы, для batch-выбора.
-   */
   async srandmemberCount(key: string, count: number): Promise<string[]> {
     const result = await this.client.srandmember(key, count);
     return Array.isArray(result) ? result : result ? [result] : [];
@@ -182,7 +139,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.publisher.publish(channel, message);
   }
 
-  /** Один общий слушатель 'message' — колбэки по каналам. Иначе каждый subscribe() добавлял бы новый listener = утечка памяти. */
   private channelCallbacks = new Map<string, Set<(message: string) => void>>();
   private messageListenerBound = false;
 
@@ -215,10 +171,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     this.channelCallbacks.get(channel)!.add(callback);
   }
 
-  /**
-   * Отписывает конкретный колбэк от канала.
-   * Если колбэков больше не осталось — отписывается от Redis канала.
-   */
   async unsubscribe(channel: string, callback?: (message: string) => void): Promise<void> {
     const cbs = this.channelCallbacks.get(channel);
     if (!cbs) return;
@@ -235,10 +187,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // ============================================================================
-  // Bitmap Operations
-  // ============================================================================
-
+ 
   async getbit(key: string, offset: number): Promise<number> {
     return this.client.getbit(key, offset);
   }
@@ -252,12 +201,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   // ============================================================================
-  // Lua Script Execution
-  // ============================================================================
-
-  /**
-   * Выполняет Lua-скрипт по имени через EVALSHA с автоматическим fallback
-   */
   async evalScript(
     scriptName: string,
     keys: string[],
