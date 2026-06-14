@@ -4,6 +4,7 @@ import { messageMatchesKeywordAsWhole } from '../twitch-chat/chat-keyword.util.j
 import type { ChatMessageEvent } from '../twitch-chat/chat-message-event.types.js';
 import { PublicGiveawayRuntimeService } from './public-giveaway-runtime.service.js';
 import { PublicGiveawayService } from './public-giveaway.service.js';
+import { PublicGiveawayMetricsService, type RegSource } from './public-giveaway-metrics.service.js';
 import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS, PUBG_TTL_SEC } from './public-giveaway.constants.js';
 
 const PUBLISH_FLUSH_MS = 250;
@@ -25,6 +26,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     private readonly runtime: PublicGiveawayRuntimeService,
     private readonly redis: RedisService,
     private readonly giveawayService: PublicGiveawayService,
+    private readonly metrics: PublicGiveawayMetricsService,
   ) {}
 
   onModuleInit(): void {
@@ -41,7 +43,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     this.latestCount.clear();
   }
 
-  async handleChatMessage(event: ChatMessageEvent): Promise<void> {
+  async handleChatMessage(event: ChatMessageEvent, source: RegSource = 'eventsub'): Promise<void> {
     const activeIds = this.runtime.getActiveIdsForChannel(event.channelId);
     const responseIds = this.runtime.getAwaitingResponseIdsForChannel(event.channelId);
     if ((!activeIds || activeIds.size === 0) && responseIds.size === 0) return;
@@ -59,10 +61,15 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
 
     if (!activeIds || activeIds.size === 0) return;
 
-    await Promise.all([...activeIds].map((id) => this.registerForGiveaway(id, event)));
+    this.metrics.received();
+    await Promise.all([...activeIds].map((id) => this.registerForGiveaway(id, event, source)));
   }
 
-  private async registerForGiveaway(id: string, event: ChatMessageEvent): Promise<void> {
+  private async registerForGiveaway(
+    id: string,
+    event: ChatMessageEvent,
+    source: RegSource,
+  ): Promise<void> {
     if (this.runtime.isRegisteredLocally(id, event.userId)) return;
 
     const meta = this.runtime.getMeta(id);
@@ -81,6 +88,9 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     );
     this.runtime.markRegisteredLocally(id, event.userId);
     if (newCount <= 0) return;
+
+    // newCount>0 → этот источник увидел юзера первым (общий дедуп пропустил остальных).
+    this.metrics.registered(source);
 
     const buf = this.joinBuffer.get(id);
     if (buf) buf.push({ twitchUserId: event.userId, username: event.username });

@@ -7,6 +7,7 @@ import { PublicGiveawayService } from './public-giveaway.service.js';
 import { PublicGiveawayAntiSpamService } from './public-giveaway-anti-spam.service.js';
 import { PublicGiveawayRuntimeService } from './public-giveaway-runtime.service.js';
 import { PublicGiveawayChatProcessor } from './public-giveaway-chat.processor.js';
+import { PublicGiveawayMetricsService } from './public-giveaway-metrics.service.js';
 import { PublicGiveawayGateway } from './public-giveaway.gateway.js';
 
 /**
@@ -22,6 +23,7 @@ import { PublicGiveawayGateway } from './public-giveaway.gateway.js';
     BruteForceGuard,
     PublicGiveawayRuntimeService,
     PublicGiveawayChatProcessor,
+    PublicGiveawayMetricsService,
     PublicGiveawayGateway,
   ],
   exports: [PublicGiveawayRuntimeService, PublicGiveawayChatProcessor],

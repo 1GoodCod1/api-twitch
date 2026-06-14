@@ -62,7 +62,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     this.channelGiveaways.clear();
     if (this.listener) {
       try {
-        await this.listener.stop();
+        this.listener.stop();
       } catch {
         /* ignore */
       }
@@ -96,7 +96,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     this.subs.clear();
     this.channelGiveaways.clear();
     if (this.listener) {
-      await this.listener.stop();
+      this.listener.stop();
       this.listener = null;
     }
   }
@@ -114,7 +114,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
       this.botUserId = built.userId;
       const apiClient = new ApiClient({ authProvider: built.authProvider });
       this.listener = new EventSubWsListener({ apiClient });
-      await this.listener.start();
+      this.listener.start();
       this.logger.log(`EventSub chat listener запущен (bot userId ${this.botUserId})`);
     } catch (err) {
       this.logger.error(`buildListener failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -155,13 +155,16 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     if (!this.listener || !this.botUserId || this.subs.has(channelId)) return;
     const sub = this.listener.onChannelChatMessage(channelId, this.botUserId, (e) => {
       void this.publicProcessor
-        .handleChatMessage({
-          userId: e.chatterId,
-          username: e.chatterDisplayName || e.chatterName,
-          message: e.messageText,
-          channelId: e.broadcasterId,
-          timestamp: new Date(),
-        })
+        .handleChatMessage(
+          {
+            userId: e.chatterId,
+            username: e.chatterDisplayName || e.chatterName,
+            message: e.messageText,
+            channelId: e.broadcasterId,
+            timestamp: new Date(),
+          },
+          'eventsub',
+        )
         .catch((err: unknown) => this.logger.warn('eventsub chat handler error', err));
     });
     this.subs.set(channelId, sub);

@@ -15,7 +15,6 @@ import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS } from '../public-givea
 import { PublicGiveawayRuntimeService } from '../public-giveaway/public-giveaway-runtime.service.js';
 import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
 import { GiveawayChatRuntimeService } from './giveaway-chat-runtime.service.js';
-import { BotChatEventSubService } from '../bot-chat/bot-chat-eventsub.service.js';
 
 @Injectable()
 export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
@@ -128,7 +127,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     private publicRuntime: PublicGiveawayRuntimeService,
     private publicProcessor: PublicGiveawayChatProcessor,
     private giveawayRuntime: GiveawayChatRuntimeService,
-    private botChat: BotChatEventSubService,
   ) {}
 
   async onModuleInit() {
@@ -177,17 +175,22 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         // и без парсинга эмодзи/бейджей. На firehose 60k+ это критично: дешёвая
         // in-memory проверка ключа + один атомарный Lua, никакого backlog очереди.
         // ───────────────────────────────────────────────────────────────────
-        // Если активен EventSub-бот — публичный чат читает он (надёжнее IRC), пропускаем.
+        // Избыточный читатель: IRC обрабатывает публичный чат ПАРАЛЛЕЛЬНО с EventSub-ботом.
+        // Дедуп общий (локальный кэш + ids SET в Lua), поэтому регистрирует тот, кто увидел
+        // сообщение первым; гэпы у двух соединений не совпадают → union ловит потерянное.
         const publicIds = this.publicRuntime.getActiveIdsForChannel(channelId);
-        if (publicIds && publicIds.size > 0 && !this.botChat.isActive()) {
+        if (publicIds && publicIds.size > 0) {
           void this.publicProcessor
-            .handleChatMessage({
-              userId: userInfo.userId,
-              username,
-              message: trimmedText,
-              channelId,
-              timestamp: new Date(),
-            })
+            .handleChatMessage(
+              {
+                userId: userInfo.userId,
+                username,
+                message: trimmedText,
+                channelId,
+                timestamp: new Date(),
+              },
+              'irc',
+            )
             .catch((err: unknown) => this.logger.warn('public fast-path error', err));
         }
 
@@ -286,10 +289,8 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
           if (data.event === 'pubg-started' && data.channelId && data.channelLogin) {
             const login = data.channelLogin.toLowerCase();
             this.loginToChannelId.set(login, data.channelId);
-            // Если EventSub-бот активен — он читает публичный чат, IRC не джойним.
-            if (!this.botChat.isActive()) {
-              void this.joinChannel(login);
-            }
+            // Джойним всегда: IRC — избыточный читатель параллельно с EventSub-ботом (общий дедуп).
+            void this.joinChannel(login);
           } else if (data.event === 'pubg-ended' && data.channelLogin) {
             const login = data.channelLogin.toLowerCase();
             const stillRealGiveaway = [...this.giveawayIdToLogin.values()].includes(login);
@@ -398,9 +399,8 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     }
 
     // Публичные эфемерные розыгрыши хранят активные каналы в Redis (нет строк в БД).
-    // При активном EventSub-боте публичный чат читает он — IRC переподключать не нужно.
+    // Переджойниваем их всегда: IRC читает публичный чат параллельно с EventSub-ботом.
     try {
-      if (this.botChat.isActive()) return;
       const members = await this.redisService.smembers(PUBG_KEYS.channels);
       for (const m of members) {
         const sep = m.indexOf(PUBG_MEMBER_SEP);
@@ -441,7 +441,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('EventSub listener created successfully');
 
       // Запускаем listener
-      await this.eventSubListener.start();
+      this.eventSubListener.start();
       this.logger.log('EventSub WebSocket started');
 
       // Подписываемся на события при старте розыгрыша
