@@ -9,6 +9,7 @@ import { PromService } from '../metrics/prom.service.js';
 import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS, PUBG_TTL_SEC } from './public-giveaway.constants.js';
 
 const PUBLISH_FLUSH_MS = 250;
+const REGISTRATION_BATCH_MAX = 1000;
 const PUBLISH_BATCH_MAX = 200;
 
 interface BufferedParticipant {
@@ -16,9 +17,17 @@ interface BufferedParticipant {
   username: string;
 }
 
+interface RegistrationBatch {
+  userId: string;
+  member: string;
+  event: ChatMessageEvent;
+  source: RegSource;
+}
+
 @Injectable()
 export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PublicGiveawayChatProcessor.name);
+  private readonly regBuffer = new Map<string, RegistrationBatch[]>();
   private readonly joinBuffer = new Map<string, BufferedParticipant[]>();
   private readonly latestCount = new Map<string, number>();
   private flushTimer: ReturnType<typeof setInterval> | null = null;
@@ -41,6 +50,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
       this.flushTimer = null;
     }
     await this.flushAll();
+    this.regBuffer.clear();
     this.joinBuffer.clear();
     this.latestCount.clear();
   }
@@ -63,10 +73,10 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     if (!activeIds || activeIds.size === 0) return;
 
     this.metrics.received(source);
-    await Promise.all([...activeIds].map((id) => this.registerForGiveaway(id, event, source)));
+    await Promise.all([...activeIds].map((id) => this.bufferRegistration(id, event, source)));
   }
 
-  private async registerForGiveaway(
+  private async bufferRegistration(
     id: string,
     event: ChatMessageEvent,
     source: RegSource,
@@ -84,37 +94,65 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     this.prom.incMatched(source);
 
     const member = `${event.userId}${PUBG_MEMBER_SEP}${event.username}`;
-    const t0 = process.hrtime.bigint();
-    const newCount = Number(
-      await this.redis.evalScript(
-        'pubg-register',
-        [PUBG_KEYS.ids(id), PUBG_KEYS.names(id)],
-        [event.userId, member, PUBG_TTL_SEC],
-      ),
-    );
-    this.prom.observeRegisterDuration(source, Number(process.hrtime.bigint() - t0) / 1e9);
     this.runtime.markRegisteredLocally(id, event.userId);
-    if (newCount <= 0) {
-      this.prom.incDuplicate(source);
-      return;
-    }
-    this.metrics.registered(source);
 
-    const buf = this.joinBuffer.get(id);
-    if (buf) buf.push({ twitchUserId: event.userId, username: event.username });
-    else this.joinBuffer.set(id, [{ twitchUserId: event.userId, username: event.username }]);
-    this.latestCount.set(id, newCount);
+    const buf = this.regBuffer.get(id) ?? [];
+    buf.push({ userId: event.userId, member, event, source });
+    this.regBuffer.set(id, buf);
 
-    if ((this.joinBuffer.get(id)?.length ?? 0) >= PUBLISH_BATCH_MAX) {
-      await this.flush(id);
+    if (buf.length >= REGISTRATION_BATCH_MAX) {
+      await this.flushRegistrations(id);
     }
   }
 
   private async flushAll(): Promise<void> {
-    await Promise.all([...this.joinBuffer.keys()].map((id) => this.flush(id)));
+    await Promise.all([...this.regBuffer.keys()].map((id) => this.flushRegistrations(id)));
+    await Promise.all([...this.joinBuffer.keys()].map((id) => this.flushPubSub(id)));
   }
 
-  private async flush(id: string): Promise<void> {
+  private async flushRegistrations(id: string): Promise<void> {
+    const batches = this.regBuffer.get(id);
+    if (!batches || batches.length === 0) return;
+    this.regBuffer.set(id, []); // Clear to avoid concurrent modification
+
+    const t0 = process.hrtime.bigint();
+    const args: (string | number)[] = [PUBG_TTL_SEC];
+    for (const b of batches) {
+      args.push(b.userId, b.member);
+    }
+
+    try {
+      const newCount = Number(
+        await this.redis.evalScript(
+          'pubg-register-batch',
+          [PUBG_KEYS.ids(id), PUBG_KEYS.names(id)],
+          args,
+        ),
+      );
+
+      this.prom.observeRegisterDuration(batches[0].source, Number(process.hrtime.bigint() - t0) / 1e9);
+
+      if (newCount > 0) {
+        this.latestCount.set(id, newCount);
+      }
+
+      // Populate joinBuffer for Pub/Sub
+      const validBuf = this.joinBuffer.get(id) ?? [];
+      for (const b of batches) {
+        validBuf.push({ twitchUserId: b.event.userId, username: b.event.username });
+        this.metrics.registered(b.source);
+      }
+      this.joinBuffer.set(id, validBuf);
+
+      if (validBuf.length >= PUBLISH_BATCH_MAX) {
+        await this.flushPubSub(id);
+      }
+    } catch (err) {
+      this.logger.error(`Batch registration failed for ${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async flushPubSub(id: string): Promise<void> {
     const participants = this.joinBuffer.get(id);
     if (!participants || participants.length === 0) return;
     this.joinBuffer.set(id, []);

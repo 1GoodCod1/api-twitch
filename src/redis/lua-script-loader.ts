@@ -54,6 +54,7 @@ export class LuaScriptLoader {
       'check-and-register-dual.lua',
       'check-participation.lua',
       'pubg-register.lua',
+      'pubg-register-batch.lua',
     ];
 
     for (const filename of scriptFiles) {
