@@ -22,7 +22,6 @@ export class CreatePublicGiveawayDto {
   @Transform(trim)
   channel!: string;
 
-  /** Ключевое слово. Необязательно при anyMessage = true. */
   @IsOptional()
   @IsString()
   @MinLength(1)

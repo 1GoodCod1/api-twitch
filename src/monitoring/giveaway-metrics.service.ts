@@ -4,31 +4,19 @@ import type Bull from 'bull';
 import { RedisService } from '../redis/redis.service.js';
 import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
 import { CHAT_MESSAGES_QUEUE } from '../twitch-chat/constants.js';
-
-/**
- * Сервис мониторинга производительности системы розыгрышей
- * Отслеживает метрики для обнаружения проблем и адаптивной настройки
- */
+import { PromService } from '../metrics/prom.service.js';
 
 export interface GiveawayMetrics {
   timestamp: Date;
-
-  // Queue metrics
   chatQueueWaiting: number;
   chatQueueActive: number;
   chatQueueDelayed: number;
   chatQueueFailed: number;
-
-  // Buffer metrics
   participantBufferSize: number;
-
-  // Redis metrics
   redisMemoryUsed?: number;
   redisConnectedClients?: number;
-
-  // Performance metrics
-  messageProcessingRate: number; // messages per second
-  participantRegistrationRate: number; // participants per second
+  messageProcessingRate: number;
+  participantRegistrationRate: number;
 }
 
 export interface PerformanceConfig {
@@ -52,9 +40,7 @@ export interface GiveawayDetailedStats {
 @Injectable()
 export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
   private metricsTimer: ReturnType<typeof setInterval> | null = null;
-  private lastMetrics: GiveawayMetrics | null = null;
-  
-  // Счетчики для расчета rate
+  private lastMetrics: GiveawayMetrics | null = null; 
   private messageCount = 0;
   private participantCount = 0;
   private lastCounterReset = Date.now();
@@ -63,6 +49,7 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
     private redisService: RedisService,
     private participantRegistration: ParticipantRegistrationService,
+    private prom: PromService,
   ) {}
 
   async onModuleInit() {
@@ -78,43 +65,27 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Инкрементирует счетчик обработанных сообщений
-   */
   incrementMessageCount(): void {
     this.messageCount++;
   }
 
-  /**
-   * Инкрементирует счетчик зарегистрированных участников
-   */
   incrementParticipantCount(): void {
     this.participantCount++;
   }
 
-  /**
-   * Собирает текущие метрики системы
-   */
   async collectMetrics(): Promise<GiveawayMetrics> {
     try {
-      // Queue metrics
       const chatCounts = await this.chatQueue.getJobCounts();
-
-      // Buffer metrics
       const participantBufferSize = this.participantRegistration.getBufferSize();
-
-      // Performance metrics
       const now = Date.now();
       const elapsedSeconds = (now - this.lastCounterReset) / 1000;
       const messageProcessingRate = this.messageCount / elapsedSeconds;
       const participantRegistrationRate = this.participantCount / elapsedSeconds;
 
-      // Reset counters
       this.messageCount = 0;
       this.participantCount = 0;
       this.lastCounterReset = now;
 
-      // Redis metrics (optional, can be expensive)
       let redisMemoryUsed: number | undefined;
       let redisConnectedClients: number | undefined;
       
@@ -124,7 +95,13 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
         if (memoryMatch) {
           redisMemoryUsed = parseInt(memoryMatch[1], 10);
         }
-        
+        const maxMatch = redisInfo.match(/maxmemory:(\d+)/);
+        const maxMemory = maxMatch ? parseInt(maxMatch[1], 10) : 0;
+        const statsInfo = await this.redisService.getClient().info('stats');
+        const evictedMatch = statsInfo.match(/evicted_keys:(\d+)/);
+        const evictedKeys = evictedMatch ? parseInt(evictedMatch[1], 10) : 0;
+        this.prom.setRedisStats(redisMemoryUsed ?? 0, maxMemory, evictedKeys);
+
         const clientsInfo = await this.redisService.getClient().info('clients');
         const clientsMatch = clientsInfo.match(/connected_clients:(\d+)/);
         if (clientsMatch) {
@@ -148,8 +125,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
       };
 
       this.lastMetrics = metrics;
-
-      // Логируем если есть проблемы
       this.checkAlerts(metrics);
 
       return metrics;
@@ -159,19 +134,12 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Получить последние собранные метрики
-   */
   getLastMetrics(): GiveawayMetrics | null {
     return this.lastMetrics;
   }
 
-  /**
-   * Получить адаптивную конфигурацию на основе текущей нагрузки
-   */
   getAdaptiveConfig(): PerformanceConfig {
     if (!this.lastMetrics) {
-      // Defaults
       return {
         batchSize: 100,
         batchInterval: 500,
@@ -190,25 +158,21 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     let samplingRate = 1.0;
 
     if (messageRate < 500 && queueBacklog < 1000) {
-      // Нормальная нагрузка
       batchSize = 100;
       batchInterval = 500;
       enableSampling = false;
       samplingRate = 1.0;
     } else if (messageRate < 1000 && queueBacklog < 5000) {
-      // Средняя нагрузка - увеличиваем батчи
       batchSize = 500;
       batchInterval = 1000;
       enableSampling = false;
       samplingRate = 1.0;
     } else if (messageRate < 2000 && queueBacklog < 10000) {
-      // Высокая нагрузка - максимальные батчи
       batchSize = 1000;
       batchInterval = 2000;
       enableSampling = false;
       samplingRate = 1.0;
     } else {
-      // Экстремальная нагрузка - включаем sampling
       batchSize = 1000;
       batchInterval = 2000;
       enableSampling = true;
@@ -223,39 +187,29 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /**
-   * Проверка алертов на основе метрик
-   */
   private checkAlerts(metrics: GiveawayMetrics): void {
     const alerts: string[] = [];
-
-    // Alert: Очередь сообщений переполнена
     if (metrics.chatQueueWaiting > 10000) {
       alerts.push(`⚠️ Chat queue backlog: ${metrics.chatQueueWaiting} (> 10k)`);
     }
 
-    // Alert: Много failed jobs
     if (metrics.chatQueueFailed > 100) {
       alerts.push(`❌ Chat queue failed jobs: ${metrics.chatQueueFailed}`);
     }
 
-    // Alert: Высокая скорость обработки (возможно DDOS или бот атака)
     if (metrics.messageProcessingRate > 5000) {
       alerts.push(`🚨 Very high message rate: ${metrics.messageProcessingRate.toFixed(0)} msg/sec`);
     }
 
-    // Alert: Буфер участников переполнен
     if (metrics.participantBufferSize > 5000) {
       alerts.push(`⚠️ Participant buffer size: ${metrics.participantBufferSize} (> 5k)`);
     }
 
-    // Alert: Высокое использование Redis памяти (> 1 GB)
     if (metrics.redisMemoryUsed && metrics.redisMemoryUsed > 1024 * 1024 * 1024) {
       const memoryMB = (metrics.redisMemoryUsed / (1024 * 1024)).toFixed(0);
       alerts.push(`⚠️ Redis memory usage: ${memoryMB} MB`);
     }
 
-    // Логируем алерты
     if (alerts.length > 0) {
       console.warn('='.repeat(60));
       console.warn('GIVEAWAY METRICS ALERTS:');
@@ -263,7 +217,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
       console.warn('='.repeat(60));
     }
 
-    // Логируем общую статистику
     console.log(
       `Metrics: ${metrics.messageProcessingRate.toFixed(0)} msg/sec, ` +
       `${metrics.participantRegistrationRate.toFixed(0)} reg/sec, ` +
@@ -272,9 +225,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /**
-   * Получить детальную статистику для dashboard
-   */
   async getDetailedStats(): Promise<GiveawayDetailedStats> {
     const metrics = await this.collectMetrics();
     const config = this.getAdaptiveConfig();
@@ -294,9 +244,6 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /**
-   * Получить рекомендации на основе метрик
-   */
   private getRecommendations(metrics: GiveawayMetrics): string[] {
     const recommendations: string[] = [];
 

@@ -4,6 +4,7 @@ import { EventSubWsListener } from '@twurple/eventsub-ws';
 import { RedisService } from '../redis/redis.service.js';
 import { BotAuthService } from './bot-auth.service.js';
 import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
+import { PromService } from '../metrics/prom.service.js';
 import {
   PUBG_KEYS,
   PUBG_REDIS_CHANNELS,
@@ -33,7 +34,14 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     private readonly redis: RedisService,
     private readonly botAuth: BotAuthService,
     private readonly publicProcessor: PublicGiveawayChatProcessor,
+    private readonly prom: PromService,
   ) {}
+
+  /** Синхронизирует прометей-гейджи здоровья читателя с текущим состоянием. */
+  private syncGauges(): void {
+    this.prom.setEventsubSubscriptions(this.subs.size);
+    this.prom.setBotActive(this.isActive());
+  }
 
   /** Активен ли EventSub-путь (бот авторизован, listener поднят). IRC использует как фолбэк. */
   isActive(): boolean {
@@ -99,6 +107,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
       this.listener.stop();
       this.listener = null;
     }
+    this.syncGauges();
   }
 
   private async buildListener(): Promise<void> {
@@ -114,6 +123,12 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
       this.botUserId = built.userId;
       const apiClient = new ApiClient({ authProvider: built.authProvider });
       this.listener = new EventSubWsListener({ apiClient });
+      this.listener.onUserSocketDisconnect((_userId, error) => {
+        if (error) {
+          this.prom.incEventsubReconnect();
+          this.logger.warn(`EventSub WS disconnected: ${error.message}`);
+        }
+      });
       this.listener.start();
       this.logger.log(`EventSub chat listener запущен (bot userId ${this.botUserId})`);
     } catch (err) {
@@ -121,6 +136,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
       this.listener = null;
       this.botUserId = null;
     }
+    this.syncGauges();
   }
 
   private handleEvent(raw: string): void {
@@ -168,6 +184,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
         .catch((err: unknown) => this.logger.warn('eventsub chat handler error', err));
     });
     this.subs.set(channelId, sub);
+    this.syncGauges();
     this.logger.log(`EventSub chat subscribed: channel ${channelId}`);
   }
 
@@ -180,6 +197,7 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
       /* ignore */
     }
     this.subs.delete(channelId);
+    this.syncGauges();
     this.logger.log(`EventSub chat unsubscribed: channel ${channelId}`);
   }
 

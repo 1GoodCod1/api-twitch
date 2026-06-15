@@ -5,6 +5,7 @@ import type { ChatMessageEvent } from '../twitch-chat/chat-message-event.types.j
 import { PublicGiveawayRuntimeService } from './public-giveaway-runtime.service.js';
 import { PublicGiveawayService } from './public-giveaway.service.js';
 import { PublicGiveawayMetricsService, type RegSource } from './public-giveaway-metrics.service.js';
+import { PromService } from '../metrics/prom.service.js';
 import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS, PUBG_TTL_SEC } from './public-giveaway.constants.js';
 
 const PUBLISH_FLUSH_MS = 250;
@@ -27,6 +28,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     private readonly redis: RedisService,
     private readonly giveawayService: PublicGiveawayService,
     private readonly metrics: PublicGiveawayMetricsService,
+    private readonly prom: PromService,
   ) {}
 
   onModuleInit(): void {
@@ -48,7 +50,6 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     const responseIds = this.runtime.getAwaitingResponseIdsForChannel(event.channelId);
     if ((!activeIds || activeIds.size === 0) && responseIds.size === 0) return;
 
-    // Ответ победителя в чате — до регистрации участников.
     if (responseIds.size > 0) {
       await Promise.all(
         [...responseIds].map((id) =>
@@ -70,15 +71,20 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     event: ChatMessageEvent,
     source: RegSource,
   ): Promise<void> {
-    if (this.runtime.isRegisteredLocally(id, event.userId)) return;
+    if (this.runtime.isRegisteredLocally(id, event.userId)) {
+      this.prom.incDuplicate(source);
+      return;
+    }
 
     const meta = this.runtime.getMeta(id);
     if (!meta) return;
     const matched =
       meta.anyMessage || meta.keywords.some((kw) => messageMatchesKeywordAsWhole(kw, event.message));
     if (!matched) return;
+    this.prom.incMatched(source);
 
     const member = `${event.userId}${PUBG_MEMBER_SEP}${event.username}`;
+    const t0 = process.hrtime.bigint();
     const newCount = Number(
       await this.redis.evalScript(
         'pubg-register',
@@ -86,10 +92,12 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
         [event.userId, member, PUBG_TTL_SEC],
       ),
     );
+    this.prom.observeRegisterDuration(source, Number(process.hrtime.bigint() - t0) / 1e9);
     this.runtime.markRegisteredLocally(id, event.userId);
-    if (newCount <= 0) return;
-
-    // newCount>0 → этот источник увидел юзера первым (общий дедуп пропустил остальных).
+    if (newCount <= 0) {
+      this.prom.incDuplicate(source);
+      return;
+    }
     this.metrics.registered(source);
 
     const buf = this.joinBuffer.get(id);

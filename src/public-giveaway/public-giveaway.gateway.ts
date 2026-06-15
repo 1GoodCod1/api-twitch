@@ -4,10 +4,13 @@ import {
   SubscribeMessage,
   ConnectedSocket,
   MessageBody,
+  OnGatewayConnection,
+  OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service.js';
+import { PromService } from '../metrics/prom.service.js';
 import {
   PUBG_KEYS,
   PUBG_MEMBER_SEP,
@@ -31,7 +34,9 @@ function resolveWsCorsOrigin(): string | string[] | boolean {
   cors: { origin: resolveWsCorsOrigin(), credentials: true },
   namespace: '/public-giveaways',
 })
-export class PublicGiveawayGateway implements OnModuleInit, OnModuleDestroy {
+export class PublicGiveawayGateway
+  implements OnModuleInit, OnModuleDestroy, OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer() server!: Server;
   private readonly logger = new Logger(PublicGiveawayGateway.name);
 
@@ -40,7 +45,18 @@ export class PublicGiveawayGateway implements OnModuleInit, OnModuleDestroy {
   private batchTimer: ReturnType<typeof setInterval> | null = null;
   private wsCallback?: (message: string) => void;
 
-  constructor(private readonly redis: RedisService) {}
+  constructor(
+    private readonly redis: RedisService,
+    private readonly prom: PromService,
+  ) {}
+
+  handleConnection(): void {
+    this.prom.wsConnect();
+  }
+
+  handleDisconnect(): void {
+    this.prom.wsDisconnect();
+  }
 
   async onModuleInit(): Promise<void> {
     this.batchTimer = setInterval(() => this.flushAll(), BATCH_INTERVAL_MS);
@@ -71,9 +87,6 @@ export class PublicGiveawayGateway implements OnModuleInit, OnModuleDestroy {
     }
     const room = `pubg:${id}`;
     client.join(room);
-
-    // SRANDMEMBER (а не SMEMBERS) — ограничивает нагрузку на Redis капом даже при 50k+
-    // участников. Клиент мерджит уники между поллами; точный итог берётся из SCARD.
     const [members, count, metaRaw] = await Promise.all([
       this.redis.srandmemberCount(PUBG_KEYS.names(id), PUBG_NAMES_SNAPSHOT_CAP),
       this.redis.scard(PUBG_KEYS.names(id)),
@@ -97,8 +110,6 @@ export class PublicGiveawayGateway implements OnModuleInit, OnModuleDestroy {
   handleLeave(@ConnectedSocket() client: Socket, @MessageBody() data: { id?: string }) {
     if (data?.id) client.leave(`pubg:${data.id}`);
   }
-
-  // ── Redis → rooms ──────────────────────────────────────────────────────────
 
   private handleRedisMessage(message: string): void {
     if (!this.server) return;
@@ -125,7 +136,6 @@ export class PublicGiveawayGateway implements OnModuleInit, OnModuleDestroy {
           break;
         }
         case 'participants-joined': {
-          // Батч из процессора: складываем в свой буфер, дальше штатный WS-флаш (500мс).
           const arr = data.payload as PublicGiveawayWinner[] | undefined;
           if (Array.isArray(arr) && arr.length > 0) {
             const buf = this.joinBuffer.get(id) ?? [];
@@ -168,6 +178,7 @@ export class PublicGiveawayGateway implements OnModuleInit, OnModuleDestroy {
     } else {
       this.server.to(room).emit('participants-joined-batch', { participants, count: participants.length });
     }
+    this.prom.incWsEmitted();
     const count = this.latestCount.get(id);
     if (typeof count === 'number') {
       this.server.to(room).emit('participant-count', { id, count });

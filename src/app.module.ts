@@ -26,6 +26,7 @@ import { PublicGiveawayModule } from './public-giveaway/public-giveaway.module.j
 import { BotChatModule } from './bot-chat/bot-chat.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { MonitoringModule } from './monitoring/monitoring.module.js';
+import { MetricsModule } from './metrics/metrics.module.js';
 import { StreamerInvitesModule } from './streamer-invites/streamer-invites.module.js';
 import { StreamerBlockedUsersModule } from './streamer-blocked-users/streamer-blocked-users.module.js';
 import { ExtensionModule } from './extension/extension.module.js';
@@ -75,6 +76,7 @@ import configuration from './config/configuration.js';
     ExtensionModule,
     AdminModule,
     MonitoringModule,
+    MetricsModule,
   ],
   providers: [
     {

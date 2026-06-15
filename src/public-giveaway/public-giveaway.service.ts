@@ -11,6 +11,7 @@ import { RedisService } from '../redis/redis.service.js';
 import { PublicService } from '../public/public.service.js';
 import { CreatePublicGiveawayDto } from './dto/public-giveaway.dto.js';
 import { PublicGiveawayAntiSpamService } from './public-giveaway-anti-spam.service.js';
+import { PromService } from '../metrics/prom.service.js';
 import {
   PUBG_KEYS,
   PUBG_MAX_WINNERS,
@@ -26,21 +27,16 @@ import {
 } from './public-giveaway.constants.js';
 import type { ChatMessageEvent } from '../twitch-chat/chat-message-event.types.js';
 
-/**
- * Жизненный цикл публичных (эфемерных) розыгрышей — только Redis.
- * Резолв ника канала через PublicService (app-token), регистрация участников
- * идёт в горячем пути (PublicGiveawayChatProcessor). Победитель — SRANDMEMBER.
- */
 @Injectable()
 export class PublicGiveawayService implements OnModuleDestroy {
   private readonly logger = new Logger(PublicGiveawayService.name);
-  /** Таймеры авто-стопа набора (живут на инстансе, создавшем розыгрыш). */
   private readonly endTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly redis: RedisService,
     private readonly publicService: PublicService,
     private readonly antiSpam: PublicGiveawayAntiSpamService,
+    private readonly prom: PromService,
   ) {}
 
   onModuleDestroy(): void {
@@ -68,8 +64,6 @@ export class PublicGiveawayService implements OnModuleDestroy {
     this.antiSpam.assertNotBot(dto._hp);
     this.antiSpam.assertChannelLoginFormat(channelInput);
     await this.antiSpam.assertCanCreate(clientIp, channelInput);
-
-    // Резолв ника канала → channelId (app-token, ToS-safe Helix).
     const user = await this.publicService.findTwitchUserByUsername(channelInput);
 
     const activeOnChannel = await this.redis.scard(PUBG_KEYS.login(user.login));
@@ -110,7 +104,6 @@ export class PublicGiveawayService implements OnModuleDestroy {
       .expire(PUBG_KEYS.channels, PUBG_TTL_SEC)
       .exec();
 
-    // Уведомляем все инстансы: runtime (процессор) и IRC (join канала).
     await this.redis.publish(
       PUBG_REDIS_CHANNELS.events,
       JSON.stringify({
@@ -162,6 +155,8 @@ export class PublicGiveawayService implements OnModuleDestroy {
     }
 
     const winners = members.map((m) => this.parseMember(m));
+    this.prom.incDraw();
+    this.prom.incWinners(winners.length);
     await this.redis.srem(PUBG_KEYS.names(id), ...members);
 
     const drawState: PublicGiveawayDrawState = {
@@ -201,7 +196,6 @@ export class PublicGiveawayService implements OnModuleDestroy {
     return JSON.parse(raw) as PublicGiveawayDrawState;
   }
 
-  /** Ответ победителя из чата Twitch — дописывает строки в формате "HH:mm:ss nickname: сообщение". */
   async appendWinnerChatResponse(id: string, event: ChatMessageEvent): Promise<boolean> {
     const trimmed = event.message.trim();
     if (!trimmed) return false;
@@ -268,7 +262,6 @@ export class PublicGiveawayService implements OnModuleDestroy {
 
     if (meta.status === 'active') {
       meta.status = 'ended';
-      // Сохраняем мету (ники остаются в pubg:names до их TTL — можно разыграть после стопа).
       await this.redis.set(PUBG_KEYS.meta(id), JSON.stringify(meta), PUBG_TTL_SEC);
     }
 
@@ -289,7 +282,6 @@ export class PublicGiveawayService implements OnModuleDestroy {
         loginHasMore,
       }),
     );
-    // Дублируем в WS-канал, чтобы зрители получили «розыгрыш остановлен».
     await this.redis.publish(
       PUBG_REDIS_CHANNELS.ws,
       JSON.stringify({ event: 'pubg-ended', id, payload: { id } }),

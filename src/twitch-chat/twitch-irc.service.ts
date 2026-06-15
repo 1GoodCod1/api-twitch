@@ -15,6 +15,7 @@ import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS } from '../public-givea
 import { PublicGiveawayRuntimeService } from '../public-giveaway/public-giveaway-runtime.service.js';
 import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
 import { GiveawayChatRuntimeService } from './giveaway-chat-runtime.service.js';
+import { PromService } from '../metrics/prom.service.js';
 
 @Injectable()
 export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
@@ -24,16 +25,11 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   private authProvider: AppTokenAuthProvider | null = null;
   private isAppTokenAuth = false;
   private eventSubSkippedLogged = false;
-  
-  /** channelLogin (lowercase) -> channelId (Twitch user id) для вызова handleChatMessage */
   private loginToChannelId = new Map<string, string>();
-  /** giveawayId -> channelLogin для part при окончании розыгрыша */
   private giveawayIdToLogin = new Map<string, string>();
   private joinedChannels = new Set<string>();
-  /** channelId -> true: уже подписаны на stream.offline/online через EventSub */
   private streamEventSubChannels = new Set<string>();
 
-  /** Префиксы cheermotes для bits (частые + cheer). */
   private static readonly CHEER_PREFIXES = [
     'cheer',
     'hype',
@@ -85,10 +81,8 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     'worry',
   ];
 
-  // Ограничения для предотвращения утечек памяти
   private readonly MAX_CHANNELS = 100;
 
-  /** Не шлём messageParts, если это один текстовый фрагмент без эмодзи/bits — клиент рендерит `message`. */
   private static buildMessageParts(
     fullText: string,
     rawParts: ParsedMessagePart[],
@@ -114,9 +108,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Сохраняем ссылку на колбэк Redis подписки для корректной отписки */
   private giveawayEventsCallback?: (message: string) => void;
-  /** Колбэк публичных (эфемерных) розыгрышей: join/part канала по pubg:events. */
   private pubgEventsCallback?: (message: string) => void;
 
   constructor(
@@ -127,6 +119,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     private publicRuntime: PublicGiveawayRuntimeService,
     private publicProcessor: PublicGiveawayChatProcessor,
     private giveawayRuntime: GiveawayChatRuntimeService,
+    private prom: PromService,
   ) {}
 
   async onModuleInit() {
@@ -143,16 +136,9 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      // Создаем AppTokenAuthProvider для EventSub (НЕ для chat!)
-      // Chat будет работать анонимно (read-only)
-      // EventSub требует app access token для подписки на события
       const { AppTokenAuthProvider } = await import('@twurple/auth');
       this.authProvider = new AppTokenAuthProvider(clientId, clientSecret);
       this.isAppTokenAuth = true;
-
-      // Для анонимного read-only доступа к чату НЕ нужен authProvider
-      // Twurple/chat автоматически подключается как анонимный пользователь
-      // Это позволяет читать сообщения из любого канала без авторизации
       this.chatClient = new ChatClient({
         channels: [],
         isAlwaysMod: false,
@@ -169,15 +155,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         const trimmedText = text.trim();
         const userInfo = msg.userInfo;
         const username = userInfo.displayName || userInfo.userName;
-
-        // ───────────────────────────────────────────────────────────────────
-        // FAST PATH (публичные эфемерные розыгрыши): обрабатываем ИНЛАЙН, без Bull
-        // и без парсинга эмодзи/бейджей. На firehose 60k+ это критично: дешёвая
-        // in-memory проверка ключа + один атомарный Lua, никакого backlog очереди.
-        // ───────────────────────────────────────────────────────────────────
-        // Избыточный читатель: IRC обрабатывает публичный чат ПАРАЛЛЕЛЬНО с EventSub-ботом.
-        // Дедуп общий (локальный кэш + ids SET в Lua), поэтому регистрирует тот, кто увидел
-        // сообщение первым; гэпы у двух соединений не совпадают → union ловит потерянное.
         const publicIds = this.publicRuntime.getActiveIdsForChannel(channelId);
         if (publicIds && publicIds.size > 0) {
           void this.publicProcessor
@@ -194,10 +171,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
             .catch((err: unknown) => this.logger.warn('public fast-path error', err));
         }
 
-        // ───────────────────────────────────────────────────────────────────
-        // DB-путь (розыгрыши стримера с панелью чата): только если для канала есть
-        // активный розыгрыш в БД. Иначе тяжёлый парсинг + Bull для firehose не нужен.
-        // ───────────────────────────────────────────────────────────────────
         const dbIds = this.giveawayRuntime.getActiveGiveawayIdsForChannel(channelId);
         if (!dbIds || dbIds.size === 0) return;
 
@@ -237,16 +210,12 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       // Обработчик отключения
       this.chatClient.onDisconnect((manually, reason) => {
         if (!manually) {
+          this.prom.incIrcReconnect();
           this.logger.warn(`Twitch Chat disconnected: ${reason?.message || 'Unknown reason'}`);
         }
       });
 
-      // Подключаемся к чату
-      await this.chatClient.connect();
-
-      // EventSub по WebSocket требует user access token; app (client credentials) + WS → 400
-      // "invalid transport and auth combination". Webhooks могут использовать app token.
-      // @see https://dev.twitch.tv/docs/eventsub/handling-websocket-events/ (Migrating: Authentication)
+      this.chatClient.connect();
       if (!this.isAppTokenAuth) {
         await this.initEventSub(clientId, clientSecret);
       } else {
@@ -268,7 +237,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
             this.giveawayIdToLogin.set(giveawayId, login);
             this.joinChannel(login);
           } else if (event === 'giveaway-ended' && giveawayId) {
-            // Не выходим из канала: чат остаётся виден после выбора победителя
             this.giveawayIdToLogin.delete(giveawayId);
           }
         } catch (e) {
@@ -276,8 +244,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         }
       };
       await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
-
-      // Публичные эфемерные розыгрыши: join/part канала по их событиям.
       this.pubgEventsCallback = (raw: string) => {
         try {
           const data = JSON.parse(raw) as {
@@ -289,7 +255,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
           if (data.event === 'pubg-started' && data.channelId && data.channelLogin) {
             const login = data.channelLogin.toLowerCase();
             this.loginToChannelId.set(login, data.channelId);
-            // Джойним всегда: IRC — избыточный читатель параллельно с EventSub-ботом (общий дедуп).
             void this.joinChannel(login);
           } else if (data.event === 'pubg-ended' && data.channelLogin) {
             const login = data.channelLogin.toLowerCase();
@@ -316,7 +281,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    // Защита от утечки памяти: ограничиваем количество каналов
     if (this.joinedChannels.size >= this.MAX_CHANNELS) {
       this.logger.warn(`Cannot join #${normalizedChannel}: maximum channels limit reached (${this.MAX_CHANNELS})`);
       return;
@@ -330,6 +294,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.chatClient.join(normalizedChannel);
       this.joinedChannels.add(normalizedChannel);
+      this.prom.setIrcJoinedChannels(this.joinedChannels.size);
       this.logger.log(`Joined #${normalizedChannel} (${this.joinedChannels.size}/${this.MAX_CHANNELS})`);
 
       const channelId = this.loginToChannelId.get(normalizedChannel);
@@ -347,6 +312,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.chatClient?.part(normalized);
       this.joinedChannels.delete(normalized);
+      this.prom.setIrcJoinedChannels(this.joinedChannels.size);
       this.loginToChannelId.delete(normalized);
       this.logger.log(`Parted #${normalized} (streamer went offline)`);
     } catch (error) {
@@ -354,11 +320,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Подписка на stream.offline / stream.online через EventSub WebSocket.
-   * Требует user access token; при только app token listener не создаётся (см. onModuleInit).
-   * Вызывается при каждом joinChannel; идемпотентна — повторная подписка пропускается.
-   */
   private subscribeToStreamEvents(channelId: string, channelLogin: string): void {
     if (!this.eventSubListener || this.streamEventSubChannels.has(channelId)) return;
     this.streamEventSubChannels.add(channelId);
@@ -397,9 +358,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error('Error rejoining active channels:', error);
     }
-
-    // Публичные эфемерные розыгрыши хранят активные каналы в Redis (нет строк в БД).
-    // Переджойниваем их всегда: IRC читает публичный чат параллельно с EventSub-ботом.
     try {
       const members = await this.redisService.smembers(PUBG_KEYS.channels);
       for (const m of members) {
@@ -420,42 +378,27 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     this.loginToChannelId.clear();
     this.giveawayIdToLogin.clear();
     this.joinedChannels.clear();
+    this.prom.setIrcJoinedChannels(0);
     this.streamEventSubChannels.clear();
   }
 
-  /**
-   * Инициализация EventSub WebSocket для real-time событий
-   * Подписываемся на follows, subs и другие события
-   */
   private async initEventSub(clientId: string, clientSecret: string): Promise<void> {
     try {
-      // Создаем ApiClient для EventSub
       const apiClient = new ApiClient({ 
         authProvider: this.authProvider!
       });
 
-      // Создаем EventSub listener
       this.eventSubListener = new EventSubWsListener({ apiClient });
-
-      // Логирование успешного подключения
       this.logger.log('EventSub listener created successfully');
-
-      // Запускаем listener
       this.eventSubListener.start();
       this.logger.log('EventSub WebSocket started');
 
-      // Подписываемся на события при старте розыгрыша
       await this.subscribeToGiveawayEvents();
     } catch (error) {
       this.logger.error('Failed to initialize EventSub:', error);
     }
   }
 
-  /**
-   * Подписка на Twitch события для активных розыгрышей.
-   * stream.offline/online — только если EventSub WS поднят с user token (не client credentials).
-   * follows/subs/bits — тоже user token; при app-only initEventSub не вызывается.
-   */
   private async subscribeToGiveawayEvents(): Promise<void> {
     try {
       const active = await this.prisma.giveaway.findMany({
@@ -497,7 +440,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
-    // Отписываемся от Redis канала
     if (this.giveawayEventsCallback) {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;

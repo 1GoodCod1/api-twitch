@@ -12,12 +12,11 @@ import { setupExpressMiddleware } from './bootstrap/setup-express-middleware.js'
 import { setupTrustProxy } from './bootstrap/setup-trust-proxy.js';
 import { RedisIoAdapter } from './websocket/redis-io.adapter.js';
 import { probeSentinelOrFallback } from './redis/redis-connection.util.js';
+import { PromService } from './metrics/prom.service.js';
+import { createHttpMetricsMiddleware } from './metrics/http-metrics.middleware.js';
 
 async function bootstrap(): Promise<void> {
   const startedAt = Date.now();
-
-  // HA-fallback: если Sentinel недоступен при старте — снимаем REDIS_SENTINELS,
-  // и весь стек поднимется на standalone REDIS_HOST (до создания Nest-приложения).
   await probeSentinelOrFallback(new Logger('RedisBootstrap'));
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -31,6 +30,8 @@ async function bootstrap(): Promise<void> {
   const expressApp = app.getHttpAdapter().getInstance() as express.Express;
 
   setupTrustProxy(expressApp, isProd);
+
+  expressApp.use(createHttpMetricsMiddleware(app.get(PromService)));
 
   const { sessionSecret } = resolveAppSecrets(config, isProd);
   setupExpressMiddleware(expressApp, sessionSecret, isProd);

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service.js';
+import { PromService } from '../metrics/prom.service.js';
 import {
   PUBG_KEYS,
   PUBG_REDIS_CHANNELS,
@@ -18,7 +19,15 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
   private readonly channelIdByGiveaway = new Map<string, string>();
   private eventsCallback?: (message: string) => void;
 
-  constructor(private readonly redis: RedisService) {}
+  constructor(
+    private readonly redis: RedisService,
+    private readonly prom: PromService,
+  ) {}
+
+  private syncActiveGauges(): void {
+    this.prom.setActiveGiveaways(this.metaById.size);
+    this.prom.setActiveChannels(this.activeByChannel.size);
+  }
 
   async onModuleInit(): Promise<void> {
     this.eventsCallback = (raw: string) => this.handleEvent(raw);
@@ -79,12 +88,10 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     return this.metaById.get(id);
   }
 
-  /** Уже зарегистрирован на этом инстансе (горячий кэш) — можно пропустить Redis. */
   isRegisteredLocally(giveawayId: string, twitchUserId: string): boolean {
     return this.registeredByGiveaway.get(giveawayId)?.has(twitchUserId) ?? false;
   }
 
-  /** Помечает зрителя как зарегистрированного (или подтверждённого Redis) в кэше инстанса. */
   markRegisteredLocally(giveawayId: string, twitchUserId: string): void {
     if (!twitchUserId) return;
     let set = this.registeredByGiveaway.get(giveawayId);
@@ -103,18 +110,23 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
       this.activeByChannel.set(meta.channelId, set);
     }
     set.add(meta.id);
+    this.syncActiveGauges();
   }
 
   unregister(id: string): void {
     const meta = this.metaById.get(id);
     this.metaById.delete(id);
     this.registeredByGiveaway.delete(id);
-    if (!meta) return;
+    if (!meta) {
+      this.syncActiveGauges();
+      return;
+    }
     const set = this.activeByChannel.get(meta.channelId);
     if (set) {
       set.delete(id);
       if (set.size === 0) this.activeByChannel.delete(meta.channelId);
     }
+    this.syncActiveGauges();
   }
 
   private handleEvent(raw: string): void {
@@ -138,7 +150,6 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     }
   }
 
-  /** Перезагрузка активных розыгрышей из Redis (после старта инстанса). */
   private async loadActive(): Promise<void> {
     try {
       const ids = await this.redis.smembers(PUBG_KEYS.active);
@@ -167,7 +178,6 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     }
   }
 
-  /** Восстанавливает ожидание ответа победителя после рестарта инстанса. */
   private async loadAwaitingResponses(): Promise<void> {
     try {
       const ids = await this.redis.smembers(PUBG_KEYS.awaiting);

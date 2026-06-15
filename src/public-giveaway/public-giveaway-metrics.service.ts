@@ -1,50 +1,47 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
+import { PromService } from '../metrics/prom.service.js';
 
 /** Кто первым зарегистрировал участника: EventSub-бот или анонимный IRC. */
 export type RegSource = 'eventsub' | 'irc';
 
 const REPORT_MS = 10_000;
+/** Полный поток строк метрик в лог (для активного наблюдения / теста на 75k). По умолчанию — тишина. */
+const VERBOSE = process.env.PUBG_METRICS_VERBOSE === '1';
+/** p99 лага event-loop выше порога (мс) = подозрение на насыщение потока → пишем warn даже без VERBOSE. */
+const LOOP_WARN_MS = 50;
 
-/**
- * Само-измеряющиеся метрики публичных розыгрышей.
- *
- * Главный вопрос, на который отвечает лог: даёт ли параллельный IRC что-то поверх
- * EventSub? Дедуп общий → юзера регистрирует тот читатель, кто увидел сообщение
- * ПЕРВЫМ. Значит `reg[irc]` = ровно те участники, кого EventSub потерял в гэпе, а IRC
- * успел поймать. Если `irc ≈ 0` за весь розыгрыш — гэпов нет, IRC можно откатить.
- *
- * `recv` (сколько сообщений дошло до пути регистрации) показывает форму нагрузки:
- * проседания почти в ноль в середине розыгрыша = разрывы доставки, ровная кривая =
- * естественный спад участия (потолок чата).
- */
 @Injectable()
 export class PublicGiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PublicGiveawayMetricsService.name);
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly loopDelay: IntervalHistogram = monitorEventLoopDelay({ resolution: 20 });
 
-  // Окно (сбрасывается каждые REPORT_MS).
   private recvEventsub = 0;
   private recvIrc = 0;
   private regEventsub = 0;
   private regIrc = 0;
 
-  // Тоталы за всё время жизни процесса.
   private totalRecvEventsub = 0;
   private totalRecvIrc = 0;
   private totalRegEventsub = 0;
   private totalRegIrc = 0;
 
+  constructor(private readonly prom: PromService) {}
+
   onModuleInit(): void {
+    this.loopDelay.enable();
     this.timer = setInterval(() => this.report(), REPORT_MS);
   }
 
   onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.loopDelay.disable();
   }
 
-  /** Сообщение дошло до пути регистрации (есть активный розыгрыш на канале). */
   received(source: RegSource): void {
+    this.prom.incReceived(source);
     if (source === 'irc') {
       this.recvIrc++;
       this.totalRecvIrc++;
@@ -54,8 +51,8 @@ export class PublicGiveawayMetricsService implements OnModuleInit, OnModuleDestr
     }
   }
 
-  /** Новая (не дубль) регистрация — этот источник увидел юзера первым. */
   registered(source: RegSource): void {
+    this.prom.incRegistered(source);
     if (source === 'irc') {
       this.regIrc++;
       this.totalRegIrc++;
@@ -68,21 +65,43 @@ export class PublicGiveawayMetricsService implements OnModuleInit, OnModuleDestr
   private report(): void {
     const recv = this.recvEventsub + this.recvIrc;
     const reg = this.regEventsub + this.regIrc;
-    if (recv === 0 && reg === 0) return; // тихо, когда розыгрышей нет
 
-    const perSec = (n: number) => (n / (REPORT_MS / 1000)).toFixed(1);
-    const totalRecv = this.totalRecvEventsub + this.totalRecvIrc;
-    const totalReg = this.totalRegEventsub + this.totalRegIrc;
-    this.logger.log(
-      `pubg/10s: recv=${recv} (${perSec(recv)}/s) [eventsub=${this.recvEventsub} irc=${this.recvIrc}] ` +
-        `reg=${reg} [eventsub=${this.regEventsub} irc=${this.regIrc}] | ` +
-        `totals: recv=${totalRecv} [eventsub=${this.totalRecvEventsub} irc=${this.totalRecvIrc}] ` +
-        `reg=${totalReg} [eventsub=${this.totalRegEventsub} irc=${this.totalRegIrc}]`,
-    );
+    // Перцентили снимаем и гистограмму сбрасываем КАЖДОЕ окно (даже в простой),
+    // иначе idle-семплы смешаются со следующим розыгрышем и испортят p99.
+    const p50 = this.loopDelay.percentile(50) / 1e6; // нс → мс
+    const p99 = this.loopDelay.percentile(99) / 1e6;
+    const max = this.loopDelay.max / 1e6;
+    this.loopDelay.reset();
 
+    // Снимок + сброс оконных счётчиков (тоталы накапливаются дальше).
+    const wRecvEs = this.recvEventsub;
+    const wRecvIrc = this.recvIrc;
+    const wRegEs = this.regEventsub;
+    const wRegIrc = this.regIrc;
     this.recvEventsub = 0;
     this.recvIrc = 0;
     this.regEventsub = 0;
     this.regIrc = 0;
+
+    if (recv === 0 && reg === 0) return; // нет розыгрышей — молчим
+
+    // Логи чистые по умолчанию: строку пишем только в VERBOSE или при аномалии лага
+    // (поток подозрительно тормозит — это пропускать нельзя).
+    const saturated = p99 > LOOP_WARN_MS;
+    if (!VERBOSE && !saturated) return;
+
+    const f = (v: number) => v.toFixed(1);
+    const perSec = (n: number) => (n / (REPORT_MS / 1000)).toFixed(1);
+    const totalRecv = this.totalRecvEventsub + this.totalRecvIrc;
+    const totalReg = this.totalRegEventsub + this.totalRegIrc;
+    const line =
+      `pubg/10s: recv=${recv} (${perSec(recv)}/s) [eventsub=${wRecvEs} irc=${wRecvIrc}] ` +
+      `reg=${reg} [eventsub=${wRegEs} irc=${wRegIrc}] ` +
+      `loop(ms) p50=${f(p50)} p99=${f(p99)} max=${f(max)} | ` +
+      `totals: recv=${totalRecv} [eventsub=${this.totalRecvEventsub} irc=${this.totalRecvIrc}] ` +
+      `reg=${totalReg} [eventsub=${this.totalRegEventsub} irc=${this.totalRegIrc}]`;
+
+    if (saturated) this.logger.warn(line);
+    else this.logger.log(line);
   }
 }

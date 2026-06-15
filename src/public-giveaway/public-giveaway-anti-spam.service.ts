@@ -11,7 +11,6 @@ const CREATE_HOUR_WINDOW_SEC = 3600;
 export class PublicGiveawayAntiSpamService {
   constructor(private readonly redis: RedisService) {}
 
-  /** Honeypot: боты часто заполняют скрытые поля. */
   assertNotBot(honeypot?: string): void {
     if (honeypot?.trim()) {
       throw new BadRequestException('Invalid request');
