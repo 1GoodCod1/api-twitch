@@ -298,7 +298,13 @@ export class PublicGiveawayService implements OnModuleDestroy {
       PUBG_REDIS_CHANNELS.ws,
       JSON.stringify({ event: 'pubg-ended', id, payload: { id } }),
     );
-    this.logger.log(`Public giveaway ${id} ended (#${meta.channelLogin})`);
+    
+    const rawStats = await this.redis.getClient().hgetall(PUBG_KEYS.stats(id));
+    const messages = parseInt(rawStats?.messages || '0', 10);
+    const duplicates = parseInt(rawStats?.duplicates || '0', 10);
+    
+    this.prom.observeGiveawayEndStats(meta.channelLogin, messages, duplicates);
+    this.logger.log(`Public giveaway ${id} ended (#${meta.channelLogin}). Stats: messages=${messages}, duplicates=${duplicates}`);
   }
 
   private scheduleAutoStop(id: string, delayMs: number): void {

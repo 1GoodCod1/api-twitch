@@ -42,6 +42,8 @@ export class PromService {
   private readonly pubgRegisterDuration: Histogram<'source'>;
   private readonly pubgDraws: Counter<string>;
   private readonly pubgWinners: Counter<string>;
+  private readonly pubgGiveawayEndedMessages: Counter<'channel'>;
+  private readonly pubgGiveawayEndedDuplicates: Counter<'channel'>;
 
   constructor() {
     this.registry.setDefaultLabels({ app: 'twitch-api' });
@@ -173,6 +175,18 @@ export class PromService {
       help: 'Выбрано победителей суммарно',
       registers: reg,
     });
+    this.pubgGiveawayEndedMessages = new Counter({
+      name: 'pubg_giveaway_ended_messages_total',
+      help: 'Итоговое количество сообщений при завершении розыгрыша',
+      labelNames: ['channel'],
+      registers: reg,
+    });
+    this.pubgGiveawayEndedDuplicates = new Counter({
+      name: 'pubg_giveaway_ended_duplicates_total',
+      help: 'Итоговое количество дубликатов при завершении розыгрыша',
+      labelNames: ['channel'],
+      registers: reg,
+    });
   }
 
   incReceived(source: Src): void {
@@ -195,6 +209,11 @@ export class PromService {
   }
   incWinners(n = 1): void {
     this.pubgWinners.inc(n);
+  }
+
+  observeGiveawayEndStats(channel: string, messages: number, duplicates: number): void {
+    if (messages > 0) this.pubgGiveawayEndedMessages.inc({ channel }, messages);
+    if (duplicates > 0) this.pubgGiveawayEndedDuplicates.inc({ channel }, duplicates);
   }
 
   observeHttp(method: string, route: string, status: number, durationSec: number): void {
