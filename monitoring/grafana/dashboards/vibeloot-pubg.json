@@ -313,6 +313,31 @@
         { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(pubg_draws_total)", "legendFormat": "draws" },
         { "refId": "B", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(pubg_winners_total)", "legendFormat": "winners" }
       ]
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "Участников сейчас (live)",
+      "description": "Сумма SCARD активных розыгрышей. В отличие от _total — падает в 0 при стопе.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 68 },
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] } }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "max(pubg_participants)", "legendFormat": "сейчас" }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Участники активных розыгрышей (live)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 6, "w": 18, "x": 6, "y": 68 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "fillOpacity": 15 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "single" } },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "max(pubg_participants)", "legendFormat": "участников" }
+      ]
     }
   ]
 }

@@ -25,6 +25,7 @@ export class PromService {
   // ── Контекст нагрузки публичных розыгрышей ─────────────────────────────────
   private readonly activeGiveaways: Gauge<string>;
   private readonly activeChannels: Gauge<string>;
+  private readonly participants: Gauge<string>;
 
   // ── Redis: эвикция и память (тихая потеря участников при allkeys-lru) ───────
   private readonly redisEvicted: Gauge<string>;
@@ -105,6 +106,11 @@ export class PromService {
     this.activeChannels = new Gauge({
       name: 'pubg_active_channels',
       help: 'Каналов с активными публичными розыгрышами (один гигант vs много)',
+      registers: reg,
+    });
+    this.participants = new Gauge({
+      name: 'pubg_participants',
+      help: 'Участников в активных розыгрышах сейчас (сумма SCARD); падает в 0 при стопе',
       registers: reg,
     });
 
@@ -228,6 +234,9 @@ export class PromService {
   }
   setActiveChannels(n: number): void {
     this.activeChannels.set(n);
+  }
+  setParticipants(n: number): void {
+    this.participants.set(n);
   }
 
   setRedisStats(usedMemory: number, maxMemory: number, evictedKeys: number): void {

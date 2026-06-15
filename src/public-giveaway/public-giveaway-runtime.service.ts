@@ -18,6 +18,7 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
   private readonly awaitingResponseIds = new Set<string>();
   private readonly channelIdByGiveaway = new Map<string, string>();
   private eventsCallback?: (message: string) => void;
+  private participantsTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly redis: RedisService,
@@ -29,14 +30,34 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     this.prom.setActiveChannels(this.activeByChannel.size);
   }
 
+  private async pollParticipants(): Promise<void> {
+    const ids = [...this.metaById.keys()];
+    if (ids.length === 0) {
+      this.prom.setParticipants(0);
+      return;
+    }
+    try {
+      const counts = await Promise.all(ids.map((id) => this.redis.scard(PUBG_KEYS.names(id))));
+      this.prom.setParticipants(counts.reduce((a, b) => a + b, 0));
+    } catch {
+      /* транзиентная ошибка Redis — пропускаем окно */
+    }
+  }
+
   async onModuleInit(): Promise<void> {
     this.eventsCallback = (raw: string) => this.handleEvent(raw);
     await this.redis.subscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
     await this.loadActive();
     await this.loadAwaitingResponses();
+    void this.pollParticipants();
+    this.participantsTimer = setInterval(() => void this.pollParticipants(), 5000);
   }
 
   async onModuleDestroy(): Promise<void> {
+    if (this.participantsTimer) {
+      clearInterval(this.participantsTimer);
+      this.participantsTimer = null;
+    }
     if (this.eventsCallback) {
       await this.redis.unsubscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
       this.eventsCallback = undefined;
