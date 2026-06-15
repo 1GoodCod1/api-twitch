@@ -1,23 +1,16 @@
-# Prometheus scrape-конфиг для twitch-backend.
-# Таргет 'api' резолвится внутри docker-сети twitch_backend_net (имя сервиса).
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
 scrape_configs:
-  # Богатые метрики приложения (prom-client): process CPU/RSS/GC,
-  # nodejs_eventloop_lag_p99_seconds (датчик насыщения потока) + pubg-счётчики.
   - job_name: 'twitch-api'
     metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /prometheus/token
     static_configs:
       - targets: ['api:3000']
-    # Опциональное усиление: если выставил METRICS_TOKEN у api — раскомментируй и
-    # положи токен в файл, смонтированный как /etc/prometheus/token (см. compose-комментарий).
-    # authorization:
-    #   type: Bearer
-    #   credentials_file: /etc/prometheus/token
 
-  # Существующие метрики розыгрышей стримера (Bull-очередь, буфер, Redis) — ручной формат.
   - job_name: 'twitch-api-giveaway'
     metrics_path: /monitoring/metrics/prom
     static_configs:
