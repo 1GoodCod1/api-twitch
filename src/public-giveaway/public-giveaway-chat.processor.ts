@@ -29,6 +29,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
   private readonly logger = new Logger(PublicGiveawayChatProcessor.name);
   private readonly regBuffer = new Map<string, RegistrationBatch[]>();
   private readonly joinBuffer = new Map<string, BufferedParticipant[]>();
+  private readonly statsBuffer = new Map<string, { messages: number; duplicates: number }>();
   private readonly latestCount = new Map<string, number>();
   private flushTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -52,6 +53,7 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     await this.flushAll();
     this.regBuffer.clear();
     this.joinBuffer.clear();
+    this.statsBuffer.clear();
     this.latestCount.clear();
   }
 
@@ -73,7 +75,12 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     if (!activeIds || activeIds.size === 0) return;
 
     this.metrics.received(source);
-    await Promise.all([...activeIds].map((id) => this.bufferRegistration(id, event, source)));
+    await Promise.all([...activeIds].map((id) => {
+      const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
+      stats.messages++;
+      this.statsBuffer.set(id, stats);
+      return this.bufferRegistration(id, event, source);
+    }));
   }
 
   private async bufferRegistration(
@@ -81,20 +88,26 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     event: ChatMessageEvent,
     source: RegSource,
   ): Promise<void> {
+    const meta = this.runtime.getMeta(id);
+    if (!meta) return;
+
+    if (!meta.anyMessage) {
+      if (!meta.keywords.some((kw) => messageMatchesKeywordAsWhole(kw, event.message))) return;
+    }
+
     if (this.runtime.isRegisteredLocally(id, event.userId)) {
+      const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
+      stats.duplicates++;
+      this.statsBuffer.set(id, stats);
       this.prom.incDuplicate(source);
       return;
     }
 
-    const meta = this.runtime.getMeta(id);
-    if (!meta) return;
-    const matched =
-      meta.anyMessage || meta.keywords.some((kw) => messageMatchesKeywordAsWhole(kw, event.message));
-    if (!matched) return;
     this.prom.incMatched(source);
 
     const member = `${event.userId}${PUBG_MEMBER_SEP}${event.username}`;
     this.runtime.markRegisteredLocally(id, event.userId);
+    this.metrics.registered(source);
 
     const buf = this.regBuffer.get(id) ?? [];
     buf.push({ userId: event.userId, member, event, source });
@@ -106,14 +119,29 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
   }
 
   private async flushAll(): Promise<void> {
-    await Promise.all([...this.regBuffer.keys()].map((id) => this.flushRegistrations(id)));
+    await Promise.all([...new Set([...this.regBuffer.keys(), ...this.statsBuffer.keys()])].map((id) => this.flushRegistrations(id)));
     await Promise.all([...this.joinBuffer.keys()].map((id) => this.flushPubSub(id)));
   }
 
   private async flushRegistrations(id: string): Promise<void> {
     const batches = this.regBuffer.get(id);
+    const stats = this.statsBuffer.get(id);
+    if ((!batches || batches.length === 0) && (!stats || (stats.messages === 0 && stats.duplicates === 0))) return;
+    
+    this.regBuffer.set(id, []);
+    this.statsBuffer.set(id, { messages: 0, duplicates: 0 });
+
+    if (stats && (stats.messages > 0 || stats.duplicates > 0)) {
+      void this.redis.getClient()
+        .multi()
+        .hincrby(PUBG_KEYS.stats(id), 'messages', stats.messages)
+        .hincrby(PUBG_KEYS.stats(id), 'duplicates', stats.duplicates)
+        .expire(PUBG_KEYS.stats(id), PUBG_TTL_SEC)
+        .exec()
+        .catch(err => this.logger.warn(`Failed to update stats for ${id}: ${err}`));
+    }
+
     if (!batches || batches.length === 0) return;
-    this.regBuffer.set(id, []); // Clear to avoid concurrent modification
 
     const t0 = process.hrtime.bigint();
     const args: (string | number)[] = [PUBG_TTL_SEC];
@@ -149,6 +177,9 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
       }
     } catch (err) {
       this.logger.error(`Batch registration failed for ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      for (const b of batches) {
+        this.runtime.unmarkRegisteredLocally(id, b.userId);
+      }
     }
   }
 

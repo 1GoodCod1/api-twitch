@@ -135,9 +135,14 @@ export class PublicGiveawayService implements OnModuleDestroy {
       meta = await this.getMeta(id);
     }
     const count = await this.redis.scard(PUBG_KEYS.names(id));
+    const rawStats = await this.redis.getClient().hgetall(PUBG_KEYS.stats(id));
+    const stats = {
+      messages: parseInt(rawStats?.messages || '0', 10),
+      duplicates: parseInt(rawStats?.duplicates || '0', 10),
+    };
     const { ownerToken: _ownerToken, ...rest } = meta;
     void _ownerToken;
-    return { ...rest, count };
+    return { ...rest, count, stats };
   }
 
   async draw(
@@ -159,11 +164,18 @@ export class PublicGiveawayService implements OnModuleDestroy {
     this.prom.incWinners(winners.length);
     await this.redis.srem(PUBG_KEYS.names(id), ...members);
 
+    const rawStats = await this.redis.getClient().hgetall(PUBG_KEYS.stats(id));
+    const stats = {
+      messages: parseInt(rawStats?.messages || '0', 10),
+      duplicates: parseInt(rawStats?.duplicates || '0', 10),
+    };
+
     const drawState: PublicGiveawayDrawState = {
       winners,
       wonAt: Date.now(),
       responseMessage: null,
       respondedAt: null,
+      stats,
     };
     await this.redis.set(PUBG_KEYS.draw(id), JSON.stringify(drawState), PUBG_TTL_SEC);
     await this.redis.sadd(PUBG_KEYS.awaiting, id);

@@ -12,6 +12,7 @@ export const PUBG_KEYS = {
   channels: 'pubg:channels',
   draw: (id: string) => `pubg:draw:${id}`,
   awaiting: 'pubg:awaiting',
+  stats: (id: string) => `pubg:stats:${id}`,
 } as const;
 
 export const PUBG_MEMBER_SEP = '\t';
@@ -47,6 +48,10 @@ export interface PublicGiveawayView {
   createdAt: number;
   endsAt?: number;
   count: number;
+  stats?: {
+    messages: number;
+    duplicates: number;
+  };
 }
 
 export interface PublicGiveawayWinner {
@@ -60,6 +65,10 @@ export interface PublicGiveawayDrawState {
   wonAt: number;
   responseMessage: string | null;
   respondedAt: number | null;
+  stats?: {
+    messages: number;
+    duplicates: number;
+  };
 }
 
 /** Макс. длина накопленного ответа победителя в чате. */

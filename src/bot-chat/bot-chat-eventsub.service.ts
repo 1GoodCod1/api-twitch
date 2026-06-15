@@ -26,7 +26,6 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
   private listener: EventSubWsListener | null = null;
   private botUserId: string | null = null;
   private readonly subs = new Map<string, ChatSub>();
-  /** channelId -> активные giveawayId (для ref-count подписки). */
   private readonly channelGiveaways = new Map<string, Set<string>>();
   private eventsCallback?: (message: string) => void;
 

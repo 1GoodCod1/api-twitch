@@ -109,7 +109,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   }
 
   private giveawayEventsCallback?: (message: string) => void;
-  private pubgEventsCallback?: (message: string) => void;
 
   constructor(
     @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
@@ -155,21 +154,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         const trimmedText = text.trim();
         const userInfo = msg.userInfo;
         const username = userInfo.displayName || userInfo.userName;
-        const publicIds = this.publicRuntime.getActiveIdsForChannel(channelId);
-        if (publicIds && publicIds.size > 0) {
-          void this.publicProcessor
-            .handleChatMessage(
-              {
-                userId: userInfo.userId,
-                username,
-                message: trimmedText,
-                channelId,
-                timestamp: new Date(),
-              },
-              'irc',
-            )
-            .catch((err: unknown) => this.logger.warn('public fast-path error', err));
-        }
 
         const dbIds = this.giveawayRuntime.getActiveGiveawayIdsForChannel(channelId);
         if (!dbIds || dbIds.size === 0) return;
@@ -244,30 +228,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         }
       };
       await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
-      this.pubgEventsCallback = (raw: string) => {
-        try {
-          const data = JSON.parse(raw) as {
-            event?: string;
-            channelId?: string;
-            channelLogin?: string;
-            loginHasMore?: boolean;
-          };
-          if (data.event === 'pubg-started' && data.channelId && data.channelLogin) {
-            const login = data.channelLogin.toLowerCase();
-            this.loginToChannelId.set(login, data.channelId);
-            void this.joinChannel(login);
-          } else if (data.event === 'pubg-ended' && data.channelLogin) {
-            const login = data.channelLogin.toLowerCase();
-            const stillRealGiveaway = [...this.giveawayIdToLogin.values()].includes(login);
-            if (!data.loginHasMore && !stillRealGiveaway) {
-              void this.partChannel(login);
-            }
-          }
-        } catch (e) {
-          this.logger.warn('pubg:events parse error', e);
-        }
-      };
-      await this.redisService.subscribe(PUBG_REDIS_CHANNELS.events, this.pubgEventsCallback);
     } catch (error) {
       this.logger.error('Failed to initialize Twitch Chat:', error);
     }
@@ -358,20 +318,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error('Error rejoining active channels:', error);
     }
-    try {
-      const members = await this.redisService.smembers(PUBG_KEYS.channels);
-      for (const m of members) {
-        const sep = m.indexOf(PUBG_MEMBER_SEP);
-        if (sep === -1) continue;
-        const login = m.slice(0, sep).toLowerCase();
-        const channelId = m.slice(sep + 1);
-        if (!login || !channelId) continue;
-        this.loginToChannelId.set(login, channelId);
-        await this.joinChannel(login);
-      }
-    } catch (error) {
-      this.logger.error('Error rejoining public giveaway channels:', error);
-    }
   }
 
   private cleanup(): void {
@@ -443,10 +389,6 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     if (this.giveawayEventsCallback) {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
-    }
-    if (this.pubgEventsCallback) {
-      await this.redisService.unsubscribe(PUBG_REDIS_CHANNELS.events, this.pubgEventsCallback);
-      this.pubgEventsCallback = undefined;
     }
     
     this.cleanup();

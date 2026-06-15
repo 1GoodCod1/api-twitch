@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
 
-type Src = 'eventsub' | 'irc';
+type Src = 'eventsub';
 
 @Injectable()
 export class PromService {

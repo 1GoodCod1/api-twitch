@@ -123,6 +123,11 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     set.add(twitchUserId);
   }
 
+  unmarkRegisteredLocally(giveawayId: string, twitchUserId: string): void {
+    if (!twitchUserId) return;
+    this.registeredByGiveaway.get(giveawayId)?.delete(twitchUserId);
+  }
+
   register(meta: PublicGiveawayRuntimeMeta): void {
     this.metaById.set(meta.id, meta);
     let set = this.activeByChannel.get(meta.channelId);
