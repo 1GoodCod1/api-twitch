@@ -111,6 +111,22 @@ services:
       - backend
     command: sh -c "node dist/src/main.js"
 
+  go-worker:
+    build:
+      context: ../go-chat-worker
+      dockerfile: Dockerfile
+    container_name: twitch-backend-go-worker
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-}@redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+
 volumes:
   postgres_data:
   redis_data:

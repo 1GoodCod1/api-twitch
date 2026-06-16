@@ -6,6 +6,7 @@ local namesKey = KEYS[2]
 local ttl      = tonumber(ARGV[1])
 
 local totalAdded = 0
+local results = {}
 
 for i = 2, #ARGV, 2 do
     local userId = ARGV[i]
@@ -14,6 +15,9 @@ for i = 2, #ARGV, 2 do
     if redis.call('SADD', idsKey, userId) == 1 then
         redis.call('SADD', namesKey, member)
         totalAdded = totalAdded + 1
+        table.insert(results, 1)
+    else
+        table.insert(results, 0)
     end
 end
 
@@ -22,4 +26,4 @@ if totalAdded > 0 then
     redis.call('EXPIRE', namesKey, ttl)
 end
 
-return redis.call('SCARD', namesKey)
+return { redis.call('SCARD', namesKey), results }

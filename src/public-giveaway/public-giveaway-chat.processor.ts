@@ -57,6 +57,9 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     this.latestCount.clear();
   }
 
+  // ОТКЛЮЧЕНО: Теперь чат обрабатывает Go Worker!
+  // Раскомментируйте строку ниже, если хотите вернуть сбор на Node.js
+  // @OnEvent('chat.message')
   async handleChatMessage(event: ChatMessageEvent, source: RegSource = 'eventsub'): Promise<void> {
     const activeIds = this.runtime.getActiveIdsForChannel(event.channelId);
     const responseIds = this.runtime.getAwaitingResponseIdsForChannel(event.channelId);
@@ -150,13 +153,14 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     }
 
     try {
-      const newCount = Number(
-        await this.redis.evalScript(
-          'pubg-register-batch',
-          [PUBG_KEYS.ids(id), PUBG_KEYS.names(id)],
-          args,
-        ),
-      );
+      const rawResult = await this.redis.evalScript(
+        'pubg-register-batch',
+        [PUBG_KEYS.ids(id), PUBG_KEYS.names(id)],
+        args,
+      ) as [number, number[]];
+
+      const newCount = Number(rawResult[0]);
+      const addedFlags = rawResult[1];
 
       this.prom.observeRegisterDuration(batches[0].source, Number(process.hrtime.bigint() - t0) / 1e9);
 
@@ -164,13 +168,30 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
         this.latestCount.set(id, newCount);
       }
 
-      // Populate joinBuffer for Pub/Sub
+      // Populate joinBuffer for Pub/Sub and track stats
       const validBuf = this.joinBuffer.get(id) ?? [];
-      for (const b of batches) {
-        validBuf.push({ twitchUserId: b.event.userId, username: b.event.username });
-        this.metrics.registered(b.source);
+      let redisDuplicates = 0;
+      
+      for (let i = 0; i < batches.length; i++) {
+        const b = batches[i];
+        if (addedFlags[i] === 1) {
+          validBuf.push({ twitchUserId: b.event.userId, username: b.event.username });
+          this.metrics.registered(b.source);
+        } else {
+          this.prom.incDuplicate(b.source);
+          redisDuplicates++;
+        }
       }
-      this.joinBuffer.set(id, validBuf);
+
+      if (validBuf.length > 0) {
+        this.joinBuffer.set(id, validBuf);
+      }
+      
+      if (redisDuplicates > 0) {
+        void this.redis.getClient()
+          .hincrby(PUBG_KEYS.stats(id), 'duplicates', redisDuplicates)
+          .catch(() => {});
+      }
 
       if (validBuf.length >= PUBLISH_BATCH_MAX) {
         await this.flushPubSub(id);

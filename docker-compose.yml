@@ -74,6 +74,20 @@ services:
       - twitch
     command: sh -c "npx prisma migrate deploy && exec npx nest start --watch"
 
+  go-worker:
+    build:
+      context: ../go-chat-worker
+      dockerfile: Dockerfile
+    container_name: twitch-go-worker
+    restart: unless-stopped
+    environment:
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - twitch
+
 volumes:
   postgres_data:
   redis_data:
