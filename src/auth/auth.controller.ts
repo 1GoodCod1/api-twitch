@@ -9,6 +9,7 @@ import {
   Delete,
   Body,
   UnauthorizedException,
+  BadRequestException,
   Logger,
   Param,
 } from '@nestjs/common';
@@ -150,5 +151,117 @@ export class AuthController {
       success: true,
       message: 'Session terminated',
     };
+  }
+
+  @Post('donationalerts/token')
+  async exchangeDonationAlertsToken(
+    @Body('code') code: string,
+    @Body('redirect_uri') redirectUri: string,
+  ) {
+    if (!code) {
+      throw new BadRequestException('Authorization code is required');
+    }
+    const clientId = process.env.DONATIONALERTS_CLIENT_ID || '20629';
+    const clientSecret = process.env.DONATIONALERTS_CLIENT_SECRET || 'QXsG9M7qjppoewnvEhSw8CyPtnSFOOVO52Hj46LB';
+    this.logger.log(`Exchanging DA code with client_id=${clientId}, redirect_uri=${redirectUri}`);
+
+    const params = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: redirectUri,
+      code,
+    });
+
+    const response = await fetch('https://www.donationalerts.com/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      this.logger.error(`DonationAlerts token exchange failed: ${JSON.stringify(data)}`);
+      throw new BadRequestException(data?.message || data?.error_description || 'DonationAlerts token exchange failed');
+    }
+
+    let socketConnectionToken: string | undefined;
+    let userId: number | undefined;
+    let userName: string | undefined;
+
+    if (data.access_token) {
+      try {
+        const userRes = await fetch('https://www.donationalerts.com/api/v1/user/oauth', {
+          headers: { Authorization: `Bearer ${data.access_token}` },
+        });
+        if (userRes.ok) {
+          const userJson = await userRes.json();
+          socketConnectionToken = userJson?.data?.socket_connection_token;
+          userId = userJson?.data?.id;
+          userName = userJson?.data?.name;
+        }
+      } catch (err) {
+        this.logger.warn(`Failed to fetch DA user profile: ${err}`);
+      }
+    }
+
+    this.logger.log(`DonationAlerts token exchange successful! user=${userName}, id=${userId}`);
+    return {
+      ...data,
+      socket_connection_token: socketConnectionToken,
+      user_id: userId,
+      user_name: userName,
+    };
+  }
+
+  @Post('donationalerts/socket-token')
+  async getDonationAlertsSocketToken(@Body('access_token') accessToken: string) {
+    if (!accessToken) {
+      throw new BadRequestException('access_token is required');
+    }
+    try {
+      const userRes = await fetch('https://www.donationalerts.com/api/v1/user/oauth', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const userJson = await userRes.json();
+      if (!userRes.ok) {
+        throw new BadRequestException(userJson?.message || 'Failed to fetch DonationAlerts socket token');
+      }
+      return {
+        socket_connection_token: userJson?.data?.socket_connection_token,
+        user_id: userJson?.data?.id,
+        user_name: userJson?.data?.name,
+      };
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || 'DonationAlerts connection failed');
+    }
+  }
+
+  @Post('donationalerts/subscribe-token')
+  async getDonationAlertsSubscribeToken(
+    @Body('access_token') accessToken: string,
+    @Body('channels') channels: string[],
+    @Body('client') client: string,
+  ) {
+    if (!accessToken || !channels?.length || !client) {
+      throw new BadRequestException('access_token, channels and client are required');
+    }
+    try {
+      const subRes = await fetch('https://www.donationalerts.com/api/v1/centrifuge/subscribe', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ channels, client }),
+      });
+      const subJson = await subRes.json();
+      if (!subRes.ok) {
+        throw new BadRequestException(subJson?.message || 'Failed to fetch subscription token');
+      }
+      return subJson;
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || 'DonationAlerts subscription failed');
+    }
   }
 }

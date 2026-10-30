@@ -1,0 +1,8 @@
+# Local host port overrides when 5432/6379 are taken by other services
+services:
+  postgres:
+    ports:
+      - "5433:5432"
+  redis:
+    ports:
+      - "6381:6379"

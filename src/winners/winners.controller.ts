@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, UseGuards, ParseUUIDPipe, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, UseGuards, ParseUUIDPipe, Query } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { StreamerGuard } from '../auth/guards/streamer.guard.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
@@ -6,6 +6,7 @@ import { WinnersService } from './winners.service.js';
 import { StreamersService } from '../streamers/streamers.service.js';
 import type { Streamer } from '@prisma/client';
 import { SelectWinnerUseCase } from '../giveaway-winners/select-winner.use-case.js';
+import { RerollWinnerDto } from './dto/reroll-winner.dto.js';
 
 @Controller('winners')
 @UseGuards(JwtAuthGuard, StreamerGuard)
@@ -50,9 +51,13 @@ export class WinnersController {
   }
 
   @Post(':id/reroll')
-  async reroll(@CurrentUser() streamer: Streamer, @Param('id', ParseUUIDPipe) id: string) {
+  async reroll(
+    @CurrentUser() streamer: Streamer,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RerollWinnerDto,
+  ) {
     const winner = await this.winnersService.findOne(id, streamer.id);
-    await this.winnersService.reroll(id, streamer.id);
+    await this.winnersService.reroll(id, streamer.id, dto.reason);
     await this.selectWinnerUseCase.run(winner.giveawayId);
     return this.winnersService.findByGiveaway(winner.giveawayId, streamer.id);
   }

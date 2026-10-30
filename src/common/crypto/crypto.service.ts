@@ -1,6 +1,7 @@
 import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { DEV_TOKEN_ENCRYPTION_KEY_FALLBACK } from '../../bootstrap/bootstrap.constants.js';
 
 const ALGO = 'aes-256-gcm';
 const KEY_BYTES = 32;
@@ -14,11 +15,20 @@ export class CryptoService {
   private readonly key: Buffer;
 
   constructor(configService: ConfigService) {
-    const raw = configService.get<string>('TOKEN_ENCRYPTION_KEY');
+    const isProd =
+      configService.get<boolean>('app.isProd') === true ||
+      configService.get<string>('NODE_ENV') === 'production';
+    let raw = configService.get<string>('TOKEN_ENCRYPTION_KEY')?.trim();
     if (!raw) {
-      throw new Error(
-        'TOKEN_ENCRYPTION_KEY is required (32 bytes, base64 or hex)',
+      if (isProd) {
+        throw new Error(
+          'TOKEN_ENCRYPTION_KEY is required (32 bytes, base64 or hex)',
+        );
+      }
+      this.logger.warn(
+        'TOKEN_ENCRYPTION_KEY is not set — using dest fallback. Set a real key before encrypting production tokens.',
       );
+      raw = DEV_TOKEN_ENCRYPTION_KEY_FALLBACK;
     }
     this.key = CryptoService.decodeKey(raw);
     if (this.key.length !== KEY_BYTES) {

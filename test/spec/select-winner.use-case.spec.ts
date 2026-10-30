@@ -54,6 +54,7 @@ describe('SelectWinnerUseCase', () => {
     wonAt: new Date(),
     cooldownUntil: null,
     rerolledAt: null,
+    rerollReason: null,
     blockedAt: null,
     responseTimeout: null,
     winnerToken: 'token-1',

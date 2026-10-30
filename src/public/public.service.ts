@@ -26,6 +26,14 @@ export interface TwitchUserStats {
     streamerName: string;
     wonAt: Date;
   }>;
+  giveawayEvents?: Array<{
+    giveawayId: string;
+    giveawayTitle: string;
+    streamerName: string;
+    wonAt: Date;
+    status: 'WON' | 'REROLLED' | 'BLOCKED';
+    rerollReason: 'COOLDOWN' | 'TWINK' | 'NO_RESPONSE' | 'SUSPICIOUS' | null;
+  }>;
   winFrequency?: number;
   participationCount?: number;
   winCount?: number;
@@ -56,6 +64,8 @@ export class PublicService {
 
   async getTwitchUserStats(twitchUserId: string, streamerChannelId?: string): Promise<TwitchUserStats> {
     const cacheKey = `twitch:stats:${twitchUserId}:${streamerChannelId ?? 'global'}`;
+    const versionKey = `twitch:stats-ver:${twitchUserId}`;
+    const versionAtStart = (await this.redisService.get(versionKey)) ?? '0';
     const cached = await this.redisService.get(cacheKey);
     if (cached) {
       try { return JSON.parse(cached) as TwitchUserStats; } catch { /* ignore */ }
@@ -97,7 +107,6 @@ export class PublicService {
         where: { twitchUserId },
         include: {
           winners: {
-            where: { status: 'WON' },
             include: {
               giveaway: { select: { id: true, title: true } },
               streamer: { select: { twitchChannelName: true } },
@@ -110,15 +119,25 @@ export class PublicService {
       this.twitchService.getChannelFollowersCount(twitchUserId),
     ]);
 
-    const winsHistory = user?.winners.map((w) => ({
+    const giveawayEvents = user?.winners.map((w) => ({
       giveawayId: w.giveaway.id,
       giveawayTitle: w.giveaway.title,
       streamerName: w.streamer.twitchChannelName,
       wonAt: w.wonAt,
+      status: w.status,
+      rerollReason: w.rerollReason,
     }));
+    const winsHistory = giveawayEvents
+      ?.filter((w) => w.status === 'WON')
+      .map((w) => ({
+        giveawayId: w.giveawayId,
+        giveawayTitle: w.giveawayTitle,
+        streamerName: w.streamerName,
+        wonAt: w.wonAt,
+      }));
 
     const participationCount = user?.participants.length ?? 0;
-    const winCount = user?.winners.length ?? 0;
+    const winCount = winsHistory?.length ?? 0;
     const winFrequency = participationCount > 0 ? winCount / participationCount : 0;
 
     let messageCount = 0;
@@ -144,11 +163,6 @@ export class PublicService {
           const plainToken = this.cryptoService.decrypt(user.accessToken);
           const follows = await this.twitchService.getFollowedChannels(twitchUserId, plainToken);
           followingCount = follows.length;
-          void this.redisService.set(
-            `twitch:follows:${twitchUserId}`,
-            JSON.stringify(follows),
-            FOLLOWS_CACHE_TTL_SEC,
-          );
         } catch { /* token expired or no scope — skip */ }
       }
     }
@@ -165,30 +179,30 @@ export class PublicService {
       followage,
       followedAt,
       winsHistory,
+      giveawayEvents,
       winFrequency,
       participationCount,
       winCount,
       messageCount,
     };
 
-    await this.redisService.set(cacheKey, JSON.stringify(result), STATS_CACHE_TTL_SEC);
+    const versionNow = (await this.redisService.get(versionKey)) ?? '0';
+    if (versionNow === versionAtStart) {
+      await this.redisService.set(cacheKey, JSON.stringify(result), STATS_CACHE_TTL_SEC);
+    }
     return result;
   }
-
-  /**
-   * Returns the list of channels a registered user follows.
-   * Requires the user to have logged in with Twitch OAuth (user:read:follows scope).
-   * Uses Helix GET /channels/followed — official, ToS-compliant.
-   * Results cached in Redis for 5 minutes per userId.
-   */
   async getTwitchUserFollows(twitchUserId: string) {
     const cacheKey = `twitch:follows:${twitchUserId}`;
     const cached = await this.redisService.get(cacheKey);
     if (cached) {
-      try { return JSON.parse(cached); } catch { /* ignore */ }
+      try {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && (parsed.length === 0 || (parsed[0] && typeof parsed[0].avatarUrl === 'string' && parsed[0].avatarUrl.length > 0))) {
+          return parsed;
+        }
+      } catch { /* ignore */ }
     }
-
-    // Find user's own stored access token (requires user:read:follows scope)
     const user = await this.prisma.user.findUnique({
       where: { twitchUserId },
       select: { accessToken: true },
@@ -216,7 +230,7 @@ export class PublicService {
       const avatarMap = await this.twitchService.getUserAvatarsBatch(ids, appToken);
       const enriched = follows.map((f) => ({
         ...f,
-        avatarUrl: avatarMap.get(f.channelId),
+        avatarUrl: avatarMap.get(f.channelId) || undefined,
       }));
       await this.redisService.set(cacheKey, JSON.stringify(enriched), FOLLOWS_CACHE_TTL_SEC);
       return enriched;

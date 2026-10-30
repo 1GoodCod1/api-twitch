@@ -90,6 +90,16 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.del(key);
   }
 
+  /** Удаляет все ключи с префиксом. SCAN, без KEYS, чтобы не блокировать Redis. */
+  async delByPrefix(prefix: string): Promise<void> {
+    let cursor = '0';
+    do {
+      const [next, keys] = await this.client.scan(cursor, 'MATCH', `${prefix}*`, 'COUNT', 50);
+      cursor = next;
+      if (keys.length > 0) await this.client.del(...keys);
+    } while (cursor !== '0');
+  }
+
   async exists(key: string): Promise<number> {
     return this.client.exists(key);
   }

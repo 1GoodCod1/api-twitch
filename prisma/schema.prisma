@@ -59,6 +59,7 @@ model Streamer {
   giveawayRules     GiveawayRule[]
   usedInvites       StreamerInvite[] @relation("StreamerInviteUsedBy")
   blockedUsers      StreamerBlockedUser[]
+  depositCases      DepositCase[]
 
   @@index([twitchChannelId])
   @@index([twitchUsername])
@@ -207,6 +208,7 @@ model Winner {
   wonAt            DateTime  @default(now())
   cooldownUntil    DateTime?
   rerolledAt       DateTime?
+  rerollReason     RerollReason?
   blockedAt        DateTime?
   responseTimeout  DateTime?
   winnerToken      String?   @unique
@@ -220,6 +222,7 @@ model Winner {
   streamer        Streamer  @relation(fields: [streamerId], references: [id], onDelete: Cascade)
   notes           StreamerNote[]
   aiAnalysis      AIAnalysis?
+  depositCase     DepositCase?
 
   @@index([userId])
   @@index([streamerId])
@@ -231,6 +234,39 @@ enum WinnerStatus {
   WON
   REROLLED
   BLOCKED
+}
+
+enum RerollReason {
+  COOLDOWN
+  TWINK
+  NO_RESPONSE
+  SUSPICIOUS
+}
+
+enum DepositCurrency {
+  RUB
+  USD
+}
+
+/// Деп стримера победителю на сторонний сайт и последующие додепы/выводы.
+model DepositCase {
+  id          String          @id @default(uuid())
+  streamerId  String
+  winnerId    String?         @unique
+  nick        String
+  site        String          @default("")
+  currency    DepositCurrency @default(RUB)
+  deposit     Decimal         @db.Decimal(14, 2)
+  topups      Json            @default("[]")
+  withdrawals Json            @default("[]")
+  note        String          @default("")
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  streamer Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+  winner   Winner?  @relation(fields: [winnerId], references: [id], onDelete: SetNull)
+
+  @@index([streamerId, createdAt])
 }
 
 model StreamerNote {

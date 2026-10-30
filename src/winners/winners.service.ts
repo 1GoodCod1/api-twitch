@@ -29,7 +29,7 @@ export class WinnersService {
 
     const winnerToken = randomUUID();
 
-    return this.prisma.winner.create({
+    const winner = await this.prisma.winner.create({
       data: {
         ...data,
         status: WinnerStatus.WON,
@@ -42,6 +42,8 @@ export class WinnersService {
         giveaway: true,
       },
     });
+    await this.invalidateUserStats(data.twitchUserId);
+    return winner;
   }
 
   async findWinnerByToken(token: string): Promise<{ twitchUsername: string; giveawayTitle: string } | null> {
@@ -289,16 +291,23 @@ export class WinnersService {
     });
   }
 
-  async reroll(winnerId: string, streamerId?: string): Promise<Winner> {
-    const winner = await this.findOne(winnerId, streamerId);
+  async reroll(
+    winnerId: string,
+    streamerId?: string,
+    reason?: 'COOLDOWN' | 'TWINK' | 'NO_RESPONSE' | 'SUSPICIOUS',
+  ): Promise<Winner> {
+    const current = await this.findOne(winnerId, streamerId);
 
-    return this.prisma.winner.update({
+    const updated = await this.prisma.winner.update({
       where: { id: winnerId },
       data: {
         status: WinnerStatus.REROLLED,
         rerolledAt: new Date(),
+        ...(reason ? { rerollReason: reason } : {}),
       },
     });
+    await this.invalidateUserStats(current.twitchUserId);
+    return updated;
   }
 
   async block(winnerId: string, streamerId?: string): Promise<Winner> {
@@ -318,7 +327,15 @@ export class WinnersService {
       winner.twitchUsername,
       'Заблокирован при выборе победителя',
     );
+    await this.invalidateUserStats(winner.twitchUserId);
     return updated;
+  }
+
+  /** Сбрасывает кэш публичной статистики, чтобы карточка сразу видела новую победу или реролл. */
+  private async invalidateUserStats(twitchUserId: string): Promise<void> {
+    await this.redisService.incr(`twitch:stats-ver:${twitchUserId}`);
+    await this.redisService.del(`twitch:stats:${twitchUserId}:global`);
+    await this.redisService.delByPrefix(`twitch:stats:${twitchUserId}:`);
   }
 
   /** Кулдаун отключён: при создании победителя cooldownUntil не устанавливается. */

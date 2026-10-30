@@ -124,21 +124,12 @@ export class SelectWinnerUseCase {
       twitchUsername: winner.twitchUsername,
     });
 
-    // Если добрали последний слот — фиксируем endedAt + статус ENDED, чтобы UI
-    // не ждал ручного клика «Завершить». Сам giveaway-таймер не трогаем — он
-    // просто отработает в холостую (no-op для уже завершённого).
-    const isLastSlot = wonCount + 1 >= winnersCount;
+    // Победитель записан, но розыгрыш остаётся ACTIVE.
+    // Закрывает его только стример: «Завершить» в окне победителя или «В архив» на карточке.
+    // Таймер, если он был, не трогаем и не перезаписываем endedAt.
     await this.prisma.giveaway.update({
       where: { id: giveawayId },
-      data: {
-        winnerSelectedAt: new Date(),
-        ...(isLastSlot
-          ? {
-              status: 'ENDED' as const,
-              endedAt: new Date(),
-            }
-          : {}),
-      },
+      data: { winnerSelectedAt: new Date() },
     });
 
     // Плоская форма payload — обратно совместима со старым фронтом, читавшим

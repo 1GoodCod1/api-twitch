@@ -19,6 +19,7 @@ import { TwitchChatModule } from './twitch-chat/twitch-chat.module.js';
 import { ParticipantsModule } from './participants/participants.module.js';
 import { WinnersModule } from './winners/winners.module.js';
 import { NotesModule } from './notes/notes.module.js';
+import { DepositsModule } from './deposits/deposits.module.js';
 import { AiAnalysisModule } from './ai-analysis/ai-analysis.module.js';
 import { WebsocketModule } from './websocket/websocket.module.js';
 import { PublicModule } from './public/public.module.js';
@@ -66,6 +67,7 @@ import configuration from './config/configuration.js';
     ParticipantsModule,
     WinnersModule,
     NotesModule,
+    DepositsModule,
     AiAnalysisModule,
     WebsocketModule,
     PublicModule,

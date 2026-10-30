@@ -332,4 +332,5 @@ export class PublicGiveawayService implements OnModuleDestroy {
     if (sep === -1) return { twitchUserId: '', username: member };
     return { twitchUserId: member.slice(0, sep), username: member.slice(sep + 1) };
   }
+
 }
