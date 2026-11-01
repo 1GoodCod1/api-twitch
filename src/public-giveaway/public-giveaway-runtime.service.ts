@@ -217,8 +217,11 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
           continue;
         }
         const meta = JSON.parse(metaRaw) as PublicGiveawayMeta;
-        const draw = JSON.parse(drawRaw) as { winners?: Array<{ twitchUserId?: string }> };
-        const twitchUserIds = (draw.winners ?? []).map((w) => w.twitchUserId).filter(Boolean) as string[];
+        const draw = JSON.parse(drawRaw) as { winners?: Array<{ twitchUserId?: string; username?: string }> };
+        const twitchUserIds = [
+          ...(draw.winners ?? []).map((w) => w.twitchUserId).filter(Boolean),
+          ...(draw.winners ?? []).map((w) => w.username?.toLowerCase()).filter(Boolean),
+        ] as string[];
         if (twitchUserIds.length === 0) {
           await this.redis.srem(PUBG_KEYS.awaiting, id);
           continue;

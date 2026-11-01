@@ -52,6 +52,18 @@ export class PublicController {
     return this.publicService.searchTwitchUsers(query.q);
   }
 
+  @Get('streams/live')
+  async getStreamersLive(@Query('channelIds') channelIds?: string) {
+    if (!channelIds) return {};
+    const ids = channelIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter((id) => /^\d+$/.test(id))
+      .slice(0, 100);
+    if (!ids.length) return {};
+    return this.publicService.getStreamersLiveStatus(ids);
+  }
+
   @Get('stream/:channelId/live')
   async getStreamerLive(@Param('channelId') channelId: string) {
     if (!channelId || channelId.length > 20 || !/^\d+$/.test(channelId)) {

@@ -498,7 +498,7 @@ export class TwitchService implements OnModuleInit {
   /**
    * Проверить, идёт ли стрим у пользователя (broadcaster).
    */
-  async getStreamByUserId(userId: string, accessToken: string): Promise<{
+  async getStreamByUserId(userId: string, _accessToken: string = ''): Promise<{
     id: string;
     user_id: string;
     user_name: string;
@@ -507,11 +507,9 @@ export class TwitchService implements OnModuleInit {
     started_at: string;
     game_name?: string;
   } | null> {
-    if (!accessToken && !this.apiClient) return null;
+    if (!this.apiClient) return null;
     try {
-      const userClient = accessToken ? this.createUserApiClient(accessToken) : this.apiClient;
-      if (!userClient) return null;
-      const stream = await userClient.streams.getStreamByUserId(userId);
+      const stream = await this.apiClient.streams.getStreamByUserId(userId);
       
       if (!stream) return null;
       
@@ -527,6 +525,38 @@ export class TwitchService implements OnModuleInit {
     } catch {
       return null;
     }
+  }
+
+  async getStreamsByUserIds(userIds: string[]): Promise<Record<string, {
+    live: boolean;
+    title?: string;
+    viewerCount?: number;
+    gameName?: string;
+    startedAt?: string;
+  }>> {
+    const result: Record<string, {
+      live: boolean;
+      title?: string;
+      viewerCount?: number;
+      gameName?: string;
+      startedAt?: string;
+    }> = {};
+    if (!userIds.length || !this.apiClient) return result;
+    try {
+      const streams = await this.apiClient.streams.getStreamsByUserIds(userIds.slice(0, 100));
+      for (const s of streams) {
+        result[s.userId] = {
+          live: true,
+          title: s.title ?? '',
+          viewerCount: s.viewers ?? 0,
+          gameName: s.gameName ?? '',
+          startedAt: s.startDate instanceof Date ? s.startDate.toISOString() : new Date(s.startDate).toISOString(),
+        };
+      }
+    } catch (err) {
+      this.logger.warn("getStreamsByUserIds error: " + (err instanceof Error ? err.message : String(err)));
+    }
+    return result;
   }
 
   async sendChatMessage(channelId: string, message: string, accessToken: string) {

@@ -187,7 +187,8 @@ export class PublicGiveawayService implements OnModuleDestroy {
         event: 'pubg-winner-selected',
         id,
         channelId: meta.channelId,
-        twitchUserIds: winners.map((w) => w.twitchUserId).filter(Boolean),
+        channelLogin: meta.channelLogin,
+        twitchUserIds: [ ...winners.map((w) => w.twitchUserId).filter(Boolean), ...winners.map((w) => w.username.toLowerCase()).filter(Boolean) ],
       }),
     );
 
@@ -215,7 +216,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const raw = await this.redis.get(PUBG_KEYS.draw(id));
     if (!raw) return false;
     const state = JSON.parse(raw) as PublicGiveawayDrawState;
-    const isWinner = state.winners.some((w) => w.twitchUserId === event.userId);
+    const isWinner = state.winners.some((w) => (w.twitchUserId && w.twitchUserId === event.userId) || (w.username && event.username && w.username.toLowerCase() === event.username.toLowerCase()));
     if (!isWinner) return false;
 
     const t = event.timestamp ? new Date(event.timestamp) : new Date();
@@ -229,7 +230,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const next: PublicGiveawayDrawState = {
       ...state,
       responseMessage: nextMessage,
-      respondedAt: t.getTime(),
+      respondedAt: state.respondedAt ?? t.getTime(),
     };
     await this.redis.set(PUBG_KEYS.draw(id), JSON.stringify(next), PUBG_TTL_SEC);
     await this.redis.publish(

@@ -62,13 +62,23 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
   // @OnEvent('chat.message')
   async handleChatMessage(event: ChatMessageEvent, source: RegSource = 'eventsub'): Promise<void> {
     const activeIds = this.runtime.getActiveIdsForChannel(event.channelId);
-    const responseIds = this.runtime.getAwaitingResponseIdsForChannel(event.channelId);
-    if ((!activeIds || activeIds.size === 0) && responseIds.size === 0) return;
+    let responseIds = this.runtime.getAwaitingResponseIdsForChannel(event.channelId);
+    if (!responseIds || responseIds.size === 0) {
+      responseIds = new Set<string>();
+      for (const id of this.runtime['awaitingResponseIds'] ?? []) {
+        if (
+          this.runtime.isWinnerAwaitingChatResponse(id, event.userId) ||
+          (event.username && this.runtime.isWinnerAwaitingChatResponse(id, event.username.toLowerCase()))
+        ) {
+          responseIds.add(id);
+        }
+      }
+    }
 
     if (responseIds.size > 0) {
       await Promise.all(
         [...responseIds].map((id) =>
-          this.runtime.isWinnerAwaitingChatResponse(id, event.userId)
+          (this.runtime.isWinnerAwaitingChatResponse(id, event.userId) || (event.username && this.runtime.isWinnerAwaitingChatResponse(id, event.username.toLowerCase())))
             ? this.giveawayService.appendWinnerChatResponse(id, event)
             : undefined,
         ),

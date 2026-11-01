@@ -253,9 +253,7 @@ export class PublicService {
     gameName?: string;
     startedAt?: string;
   }> {
-    const appAccessToken = await this.getAppAccessToken();
-    if (!appAccessToken) return { live: false };
-    const stream = await this.twitchService.getStreamByUserId(channelId, appAccessToken);
+    const stream = await this.twitchService.getStreamByUserId(channelId);
     if (!stream) return { live: false };
     return {
       live: true,
@@ -264,6 +262,16 @@ export class PublicService {
       gameName: stream.game_name,
       startedAt: stream.started_at,
     };
+  }
+
+  async getStreamersLiveStatus(channelIds: string[]): Promise<Record<string, {
+    live: boolean;
+    title?: string;
+    viewerCount?: number;
+    gameName?: string;
+    startedAt?: string;
+  }>> {
+    return this.twitchService.getStreamsByUserIds(channelIds);
   }
 
   async getActiveGiveaways() {

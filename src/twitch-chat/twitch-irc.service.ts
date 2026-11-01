@@ -109,6 +109,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
   }
 
   private giveawayEventsCallback?: (message: string) => void;
+  private pubgEventsCallback?: (message: string) => void;
 
   constructor(
     @InjectQueue(CHAT_MESSAGES_QUEUE) private chatQueue: Bull.Queue,
@@ -147,18 +148,34 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       // Обработчик сообщений
       this.chatClient.onMessage((channel, user, text, msg) => {
         const channelLogin = channel.toLowerCase().replace('#', '');
-        const channelId = this.loginToChannelId.get(channelLogin);
-
-        if (!channelId) return;
+        let channelId = this.loginToChannelId.get(channelLogin) || (msg as any)?.channelId;
+        if (channelId && !this.loginToChannelId.has(channelLogin)) {
+          this.loginToChannelId.set(channelLogin, channelId);
+        }
 
         const trimmedText = text.trim();
         const userInfo = msg.userInfo;
         const username = userInfo.displayName || userInfo.userName;
+        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({ name, version }));
+
+        const event: ChatMessageEvent = {
+          userId: userInfo.userId,
+          username,
+          message: trimmedText,
+          channelId: channelId || '',
+          timestamp: new Date(),
+          userColor: userInfo.color,
+          badges: badges.length > 0 ? badges : undefined,
+        };
+
+        // Передаём сообщение в процессор публичных розыгрышей (для ответа победителя)
+        void this.publicProcessor.handleChatMessage(event);
+
+        if (!channelId) return;
 
         const dbIds = this.giveawayRuntime.getActiveGiveawayIdsForChannel(channelId);
         if (!dbIds || dbIds.size === 0) return;
 
-        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({ name, version }));
         const rawParts = parseChatMessage(
           trimmedText,
           msg.emoteOffsets,
@@ -168,17 +185,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
           trimmedText,
           rawParts,
         );
-
-        const event: ChatMessageEvent = {
-          userId: userInfo.userId,
-          username,
-          message: trimmedText,
-          channelId,
-          timestamp: new Date(),
-          userColor: userInfo.color,
-          badges: badges.length > 0 ? badges : undefined,
-          messageParts,
-        };
+        event.messageParts = messageParts;
 
         this.chatQueue.add(event, { removeOnComplete: true, removeOnFail: 100 }).catch((err: unknown) =>
           this.logger.warn('chat queue add error', err)
@@ -228,6 +235,29 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         }
       };
       await this.redisService.subscribe('giveaway:events', this.giveawayEventsCallback);
+
+      this.pubgEventsCallback = (raw: string) => {
+        try {
+          const data = JSON.parse(raw);
+          const { event, meta, channelId, channelLogin } = data;
+          if (event === 'pubg-started' && meta?.channelLogin && meta?.channelId) {
+            const login = String(meta.channelLogin).toLowerCase();
+            this.loginToChannelId.set(login, meta.channelId);
+            void this.joinChannel(login);
+          } else if (event === 'pubg-winner-selected') {
+            const login = (channelLogin || meta?.channelLogin) ? String(channelLogin || meta?.channelLogin).toLowerCase() : undefined;
+            if (login) {
+              if (channelId) this.loginToChannelId.set(login, channelId);
+              void this.joinChannel(login);
+            }
+          }
+        } catch (e) {
+          this.logger.warn('pubg:events parse error in irc service', e);
+        }
+      };
+      await this.redisService.subscribe('pubg:events', this.pubgEventsCallback);
+
+
     } catch (error) {
       this.logger.error('Failed to initialize Twitch Chat:', error);
     }
