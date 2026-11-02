@@ -1,4 +1,5 @@
-import { Injectable, ForbiddenException, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, ForbiddenException, NotFoundException, Logger, Optional } from '@nestjs/common';
+import { FairnessService } from '../fairness/fairness.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { GiveawayStatus, GiveawayType } from '@prisma/client';
 import { ExtensionPubSubService } from './extension-pubsub.service.js';
@@ -41,6 +42,7 @@ export class ExtensionStreamerService {
     private readonly redis: RedisService,
     private readonly giveaways: GiveawaysService,
     private readonly notes: NotesService,
+    @Optional() private readonly fairnessService?: FairnessService,
   ) {}
 
   private _activeGiveawayCacheKey(streamerId: string) {
@@ -135,6 +137,7 @@ export class ExtensionStreamerService {
     });
     for (const p of previousActive) {
       this.giveaways.cancelScheduledEnd(p.id);
+      await this.fairnessService?.finalizeStreamerSession(p.id, 'CANCELLED').catch(() => {});
     }
 
     await this.prisma.giveaway.updateMany({
@@ -194,6 +197,7 @@ export class ExtensionStreamerService {
       },
     });
 
+    await this.fairnessService?.ensureStreamerSession(g.id).catch(() => {});
     const dto = this.toDto(g, 0, GiveawayStatus.ACTIVE);
     this.viewerService.invalidateGiveawayCache(channelId);
     this.invalidateActiveGiveawayCache(streamerId);
@@ -245,6 +249,7 @@ export class ExtensionStreamerService {
       data: { status: GiveawayStatus.CANCELLED, endedAt: new Date() },
     });
 
+    await this.fairnessService?.finalizeStreamerSession(giveawayId, 'CANCELLED').catch(() => {});
     this.pubsub.broadcast(channelId, { type: 'giveaway_cancelled' });
     await this.redis.publish(
       'giveaway:events',

@@ -325,3 +325,94 @@ enum AIRecommendation {
   WARN
   BLOCK
 }
+
+
+enum FairnessSource {
+  STREAMER
+  PUBLIC_DRAW
+}
+
+/// Криптографическая сессия честности розыгрыша (Provably Fair Commit-Reveal).
+/// Создаётся при старте как для панели стримера (STREAMER), так и для быстрого отбора /draw (PUBLIC_DRAW).
+model FairnessSession {
+  giveawayId         String         @id
+  source             FairnessSource @default(STREAMER)
+  channelId          String
+  channelLogin       String
+  channelDisplayName String
+  channelAvatar      String?
+  title              String
+  entryMode          String         @default("keyword")
+  keywords           Json           @default("[]")
+  winnersCount       Int            @default(1)
+  serverSeed         String
+  serverSeedHash     String
+  seedRevealed       Boolean        @default(false)
+  seedRevealedAt     DateTime?
+  status             String         @default("ACTIVE")
+  startedAt          DateTime       @default(now())
+  endedAt            DateTime?
+  totalParticipants  Int            @default(0)
+  totalTickets       Int            @default(0)
+  participantsHash   String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  rolls              FairnessRoll[]
+  entries            FairnessEntry[]
+
+  @@index([channelId])
+  @@index([channelLogin])
+  @@index([status, createdAt])
+}
+
+/// Хронологический лог каждого броска ролла (включая рероллы и отсевы по правилам).
+model FairnessRoll {
+  id                 String   @id @default(uuid())
+  giveawayId         String
+  rollIndex          Int
+  winnerId           String?
+  participantsCount  Int
+  totalTickets       Int
+  participantsHash   String
+  payload            String
+  hmacHex            String
+  sliceHex           String
+  rollDecimal        String
+  winningTicket      Int
+  winnerTwitchUserId String
+  winnerUsername     String
+  winnerTicketFrom   Int
+  winnerTicketTo     Int
+  winnerWeight       Int      @default(1)
+  outcome            String   @default("WON")
+  rejectionReason    String?
+  drawnAt            DateTime @default(now())
+
+  session            FairnessSession @relation(fields: [giveawayId], references: [giveawayId], onDelete: Cascade)
+
+  @@unique([giveawayId, rollIndex])
+  @@index([giveawayId])
+  @@index([winnerId])
+  @@index([winnerTwitchUserId])
+}
+
+/// Зафиксированный билетный диапазон участника в пуле розыгрыша.
+model FairnessEntry {
+  giveawayId      String
+  twitchUserId    String
+  twitchUsername  String
+  entryWeight     Int      @default(1)
+  ticketFrom      Int
+  ticketTo        Int
+  entryMessage    String?
+  entryTimestamp  DateTime @default(now())
+  isEligible      Boolean  @default(true)
+  rejectionReason String?
+
+  session         FairnessSession @relation(fields: [giveawayId], references: [giveawayId], onDelete: Cascade)
+
+  @@id([giveawayId, twitchUserId])
+  @@index([twitchUserId, entryTimestamp])
+  @@index([giveawayId, ticketFrom])
+}

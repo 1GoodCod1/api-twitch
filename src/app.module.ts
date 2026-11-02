@@ -31,6 +31,7 @@ import { MetricsModule } from './metrics/metrics.module.js';
 import { StreamerInvitesModule } from './streamer-invites/streamer-invites.module.js';
 import { StreamerBlockedUsersModule } from './streamer-blocked-users/streamer-blocked-users.module.js';
 import { ExtensionModule } from './extension/extension.module.js';
+import { FairnessModule } from './fairness/fairness.module.js';
 import configuration from './config/configuration.js';
 
 @Module({
@@ -58,6 +59,7 @@ import configuration from './config/configuration.js';
     PrismaModule,
     RedisModule,
     AuthModule,
+    FairnessModule,
     UsersModule,
     StreamersModule,
     GiveawaysModule,

@@ -13,6 +13,7 @@ export const PUBG_KEYS = {
   draw: (id: string) => `pubg:draw:${id}`,
   awaiting: 'pubg:awaiting',
   stats: (id: string) => `pubg:stats:${id}`,
+  goWorkerAlive: 'pubg:goworker:alive',
 } as const;
 
 export const PUBG_MEMBER_SEP = '\t';
@@ -35,6 +36,8 @@ export interface PublicGiveawayMeta {
   createdAt: number;
   endsAt?: number;
   ownerToken: string;
+  serverSeed?: string;
+  serverSeedHash?: string;
 }
 
 export interface PublicGiveawayView {
@@ -47,6 +50,7 @@ export interface PublicGiveawayView {
   status: PublicGiveawayStatus;
   createdAt: number;
   endsAt?: number;
+  serverSeedHash?: string;
   count: number;
   stats?: {
     messages: number;
@@ -59,6 +63,13 @@ export interface PublicGiveawayWinner {
   username: string;
 }
 
+export interface PublicGiveawayFairnessRollBrief {
+  rollIndex: number;
+  winningTicket: number;
+  totalTickets: number;
+  winnerUsername: string;
+}
+
 /** Состояние последнего draw: победители и ответ в чате Twitch. */
 export interface PublicGiveawayDrawState {
   winners: PublicGiveawayWinner[];
@@ -68,6 +79,12 @@ export interface PublicGiveawayDrawState {
   stats?: {
     messages: number;
     duplicates: number;
+  };
+  fairness?: {
+    giveawayId: string;
+    serverSeedHash: string;
+    serverSeed: string | null;
+    rolls: PublicGiveawayFairnessRollBrief[];
   };
 }
 

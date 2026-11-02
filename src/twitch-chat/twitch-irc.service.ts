@@ -168,8 +168,8 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
           badges: badges.length > 0 ? badges : undefined,
         };
 
-        // Передаём сообщение в процессор публичных розыгрышей (для ответа победителя)
-        void this.publicProcessor.handleChatMessage(event);
+        // Передаём сообщение в процессор публичных розыгрышей (для ответа победителя и IRC-фолбэка)
+        void this.publicProcessor.handleChatMessage(event, 'irc');
 
         if (!channelId) return;
 

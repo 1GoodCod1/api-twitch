@@ -20,7 +20,7 @@ import {
   type PublicGiveawayStatus,
 } from './public-giveaway.constants.js';
 
-const BATCH_INTERVAL_MS = 500;
+const BATCH_INTERVAL_MS = 80;
 const BATCH_MAX = 50;
 
 function resolveWsCorsOrigin(): string | string[] | boolean {
@@ -136,14 +136,22 @@ export class PublicGiveawayGateway
           break;
         }
         case 'participants-joined': {
-          const arr = data.payload as PublicGiveawayWinner[] | undefined;
-          if (Array.isArray(arr) && arr.length > 0) {
+          const rawPayload = data.payload as
+            | PublicGiveawayWinner[]
+            | { participants?: PublicGiveawayWinner[] }
+            | undefined;
+          const arr = Array.isArray(rawPayload)
+            ? rawPayload
+            : Array.isArray(rawPayload?.participants)
+              ? rawPayload.participants
+              : undefined;
+          if (arr && arr.length > 0) {
             const buf = this.joinBuffer.get(id) ?? [];
             for (const p of arr) buf.push(p);
             this.joinBuffer.set(id, buf);
           }
           if (typeof data.count === 'number') this.latestCount.set(id, data.count);
-          if ((this.joinBuffer.get(id)?.length ?? 0) >= BATCH_MAX) this.flush(id);
+          this.flush(id);
           break;
         }
         case 'pubg-winner':

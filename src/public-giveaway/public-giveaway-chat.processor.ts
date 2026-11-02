@@ -8,9 +8,9 @@ import { PublicGiveawayMetricsService, type RegSource } from './public-giveaway-
 import { PromService } from '../metrics/prom.service.js';
 import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS, PUBG_TTL_SEC } from './public-giveaway.constants.js';
 
-const PUBLISH_FLUSH_MS = 250;
-const REGISTRATION_BATCH_MAX = 1000;
-const PUBLISH_BATCH_MAX = 200;
+const PUBLISH_FLUSH_MS = 80;
+const REGISTRATION_BATCH_MAX = 100;
+const PUBLISH_BATCH_MAX = 100;
 
 interface BufferedParticipant {
   twitchUserId: string;
@@ -87,11 +87,18 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
 
     if (!activeIds || activeIds.size === 0) return;
 
+    // Если активен Go Worker, он сам собирает участников из IRC на горячем сокете.
+    // Node.js IRC в этом случае обрабатывает только ответы победителей выше, не дублируя батчи.
+    const goWorkerActive = this.runtime.isGoWorkerActive();
+    if (source === 'irc' && goWorkerActive) return;
+
     this.metrics.received(source);
     await Promise.all([...activeIds].map((id) => {
-      const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
-      stats.messages++;
-      this.statsBuffer.set(id, stats);
+      if (!goWorkerActive) {
+        const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
+        stats.messages++;
+        this.statsBuffer.set(id, stats);
+      }
       return this.bufferRegistration(id, event, source);
     }));
   }
@@ -108,10 +115,14 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
       if (!meta.keywords.some((kw) => messageMatchesKeywordAsWhole(kw, event.message))) return;
     }
 
+    const goWorkerActive = this.runtime.isGoWorkerActive();
+
     if (this.runtime.isRegisteredLocally(id, event.userId)) {
-      const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
-      stats.duplicates++;
-      this.statsBuffer.set(id, stats);
+      if (!goWorkerActive) {
+        const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
+        stats.duplicates++;
+        this.statsBuffer.set(id, stats);
+      }
       this.prom.incDuplicate(source);
       return;
     }
@@ -120,7 +131,6 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
 
     const member = `${event.userId}${PUBG_MEMBER_SEP}${event.username}`;
     this.runtime.markRegisteredLocally(id, event.userId);
-    this.metrics.registered(source);
 
     const buf = this.regBuffer.get(id) ?? [];
     buf.push({ userId: event.userId, member, event, source });
@@ -195,16 +205,13 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
 
       if (validBuf.length > 0) {
         this.joinBuffer.set(id, validBuf);
+        await this.flushPubSub(id);
       }
       
-      if (redisDuplicates > 0) {
+      if (redisDuplicates > 0 && !this.runtime.isGoWorkerActive()) {
         void this.redis.getClient()
           .hincrby(PUBG_KEYS.stats(id), 'duplicates', redisDuplicates)
           .catch(() => {});
-      }
-
-      if (validBuf.length >= PUBLISH_BATCH_MAX) {
-        await this.flushPubSub(id);
       }
     } catch (err) {
       this.logger.error(`Batch registration failed for ${id}: ${err instanceof Error ? err.message : String(err)}`);

@@ -186,6 +186,18 @@ export class ParticipantsService {
     return false;
   }
 
+  /** Очищает только runtime-ключи в Redis, сохраняя историю Participant в PostgreSQL. */
+  async clearRedisByGiveawayId(giveawayId: string): Promise<void> {
+    const redis = this.redisService.getClient();
+    const keys = await redis.keys(`participant:${giveawayId}:*`);
+    if (keys.length > 0) {
+      await redis.del(...keys);
+    }
+    await redis.del(`giveaway:participants:${giveawayId}`);
+    await redis.del(`giveaway:count:eligible:${giveawayId}`);
+    await redis.del(`giveaway:bitmap:${giveawayId}`);
+  }
+
   async clearByGiveawayId(giveawayId: string): Promise<number> {
     const deleted = await this.prisma.participant.deleteMany({
       where: { giveawayId },

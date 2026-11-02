@@ -22,6 +22,7 @@ describe('SelectWinnerUseCase', () => {
     description: null,
     duration: 10,
     status: 'ACTIVE',
+    winnersCount: 1,
     startedAt: new Date(),
     endedAt: null,
     winnerSelectedAt: null,
@@ -39,6 +40,8 @@ describe('SelectWinnerUseCase', () => {
     entryMessage: null,
     entryTimestamp: new Date(),
     isEligible: true,
+    entryWeight: 1,
+    pendingEligibility: false,
     rejectionReason: null,
     createdAt: new Date(),
   };

@@ -8,6 +8,7 @@ import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types
 
 const STATS_CACHE_TTL_SEC = 120;
 const FOLLOWS_CACHE_TTL_SEC = 300; // 5 min — follows list changes rarely
+const USER_BY_LOGIN_CACHE_TTL_SEC = 3600; // 1 hour — channel id/login rarely changes
 
 export interface TwitchUserStats {
   id: string;
@@ -50,6 +51,17 @@ export class PublicService {
   ) {}
 
   async findTwitchUserByUsername(username: string): Promise<HelixUserSummary> {
+    const normalized = username.replace(/^@/, '').trim().toLowerCase();
+    const cacheKey = `twitch:user:login:${normalized}`;
+    const cached = await this.redisService.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as HelixUserSummary;
+      } catch {
+        /* ignore */
+      }
+    }
+
     const appAccessToken = await this.getAppAccessToken();
     if (!appAccessToken) {
       throw new ServiceUnavailableException(
@@ -57,8 +69,9 @@ export class PublicService {
       );
     }
 
-    const user = await this.twitchService.getUserByUsername(username, appAccessToken);
+    const user = await this.twitchService.getUserByUsername(normalized, appAccessToken);
     if (!user) throw new NotFoundException(`Twitch user "${username}" not found`);
+    await this.redisService.set(cacheKey, JSON.stringify(user), USER_BY_LOGIN_CACHE_TTL_SEC);
     return user;
   }
 
@@ -136,7 +149,19 @@ export class PublicService {
         wonAt: w.wonAt,
       }));
 
-    const participationCount = user?.participants.length ?? 0;
+    const fairnessEntries =
+      typeof this.prisma.fairnessEntry?.findMany === 'function'
+        ? await this.prisma.fairnessEntry
+            .findMany({
+              where: { twitchUserId },
+              select: { giveawayId: true },
+            })
+            .catch(() => [] as Array<{ giveawayId: string }>)
+        : [];
+    const participationCount = new Set([
+      ...(user?.participants.map((p) => p.giveawayId) ?? []),
+      ...fairnessEntries.map((f) => f.giveawayId),
+    ]).size;
     const winCount = winsHistory?.length ?? 0;
     const winFrequency = participationCount > 0 ? winCount / participationCount : 0;
 

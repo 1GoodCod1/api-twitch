@@ -23,6 +23,8 @@ describe('ParticipantsService', () => {
     entryMessage: 'привет',
     entryTimestamp: new Date(),
     isEligible: true,
+    entryWeight: 1,
+    pendingEligibility: false,
     rejectionReason: null,
     createdAt: new Date(),
   };

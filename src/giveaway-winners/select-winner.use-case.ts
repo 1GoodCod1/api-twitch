@@ -1,10 +1,12 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { GiveawayRule, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { WinnersService } from '../winners/winners.service.js';
 import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
+import { FairnessService } from '../fairness/fairness.service.js';
+import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
 
 interface RandomParticipantRow {
   userId: string;
@@ -25,7 +27,7 @@ const SELECT_WINNER_LOCK_TTL_SEC = 3;
 
 /**
  * Use-case: выбрать одного победителя по активному розыгрышу.
- * Единственная ответственность: пул участников → случайный выбор → запись победителя + публикация.
+ * Единственная ответственность: пул участников → криптографический Provably Fair выбор (HMAC-SHA256) → запись победителя + публикация.
  * Используется из GiveawaysService (при завершении, ручной выбор) и из WinnersController (после реролла).
  * С любыми параметрами: сначала из eligible, при пустом пуле — из всех участников.
  */
@@ -37,27 +39,33 @@ export class SelectWinnerUseCase {
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
     private readonly winnersService: WinnersService,
-    private readonly rulesEngine: RulesEngineService,
-    private readonly crypto: CryptoService,
+    @Optional() private readonly rulesEngine?: RulesEngineService,
+    @Optional() private readonly crypto?: CryptoService,
+    @Optional() private readonly fairnessService?: FairnessService,
+    @Optional() private readonly participantRegistration?: ParticipantRegistrationService,
   ) {}
 
   async run(giveawayId: string): Promise<void> {
     const lockKey = `lock:select-winner:${giveawayId}`;
-    const lockClient = this.redisService.getClient();
-    const acquired = await lockClient.set(lockKey, '1', 'EX', SELECT_WINNER_LOCK_TTL_SEC, 'NX');
-    if (acquired !== 'OK') {
-      throw new BadRequestException('Выбор победителя уже выполняется. Подождите секунду.');
+    const lockClient = this.redisService.getClient?.();
+    if (lockClient?.set) {
+      const acquired = await lockClient.set(lockKey, '1', 'EX', SELECT_WINNER_LOCK_TTL_SEC, 'NX');
+      if (acquired !== 'OK') {
+        throw new BadRequestException('Выбор победителя уже выполняется. Подождите секунду.');
+      }
     }
 
     try {
       await this.runLocked(giveawayId);
     } finally {
       // Снимаем лок не по ошибке — на всякий случай, основной guard это TTL.
-      await lockClient.del(lockKey).catch(() => undefined);
+      await lockClient?.del?.(lockKey).catch(() => undefined);
     }
   }
 
   private async runLocked(giveawayId: string): Promise<void> {
+    await this.participantRegistration?.forceFlush().catch(() => undefined);
+
     const giveaway = await this.prisma.giveaway.findUnique({
       where: { id: giveawayId },
       include: { streamer: true, rules: true },
@@ -67,12 +75,12 @@ export class SelectWinnerUseCase {
       throw new BadRequestException('Розыгрыш не найден');
     }
 
-    // Считаем сколько слотов уже занято: WON и REROLLED — занимают слот.
-    // BLOCKED — освобождает (стример может выбрать на его место нового, до общего лимита).
+    // Считаем сколько слотов уже занято: WON занимает слот.
+    // REROLLED и BLOCKED освобождают слот, но исключают пользователя из повторного выпадения.
     const existingWinners = await this.prisma.winner.findMany({
       where: {
         giveawayId,
-        status: { in: ['WON', 'REROLLED'] },
+        status: { in: ['WON', 'REROLLED', 'BLOCKED'] },
       },
       select: { userId: true, twitchUserId: true, status: true },
     });
@@ -87,34 +95,50 @@ export class SelectWinnerUseCase {
       );
     }
 
-    const excludeUserIds = new Set(existingWinners.map((w) => w.userId));
-    const excludeTwitchUserIds = new Set(existingWinners.map((w) => w.twitchUserId));
+    const excludeUserIds = new Set(existingWinners.map((w) => w.userId).filter(Boolean));
+    const excludeTwitchUserIds = new Set(existingWinners.map((w) => w.twitchUserId).filter(Boolean));
 
     // Сборка контекста для sync rules check на draw-time. Decrypt access token один раз —
     // дальше rulesEngine использует Redis-кэш per-user, повторные проверки бесплатны.
     let accessToken = '';
-    if (giveaway.rules) {
+    if (giveaway.rules && this.crypto && giveaway.streamer?.accessToken) {
       try {
         accessToken = this.crypto.decrypt(giveaway.streamer.accessToken);
       } catch (err) {
         this.logger.warn(`Failed to decrypt streamer token for giveaway ${giveawayId}: ${String(err)}`);
       }
     }
-    const channelId = giveaway.streamer.twitchChannelId;
+    const channelId = giveaway.streamer?.twitchChannelId ?? '';
     const settings = (giveaway.settings as Record<string, unknown>) || {};
     const entryMode =
       typeof settings.entryMode === 'string' ? settings.entryMode.trim().toLowerCase() : '';
     const isChannelPoints = entryMode === 'channel_points';
 
-    const winner = await this.pickAndVerifyWinner(
-      giveawayId,
-      giveaway.rules,
-      accessToken,
-      channelId,
-      isChannelPoints,
-      excludeUserIds,
-      excludeTwitchUserIds,
-    );
+    let winner: RandomParticipantRow;
+    let fairnessRollIndex: number | null = null;
+
+    if (this.fairnessService) {
+      const pf = await this.pickAndVerifyWinnerProvablyFair(
+        giveawayId,
+        giveaway.rules ?? null,
+        accessToken,
+        channelId,
+        excludeUserIds,
+        excludeTwitchUserIds,
+      );
+      winner = pf.winner;
+      fairnessRollIndex = pf.rollIndex;
+    } else {
+      winner = await this.pickAndVerifyWinner(
+        giveawayId,
+        giveaway.rules ?? null,
+        accessToken,
+        channelId,
+        isChannelPoints,
+        excludeUserIds,
+        excludeTwitchUserIds,
+      );
+    }
 
     const winnerRecord = await this.winnersService.create({
       giveawayId,
@@ -123,6 +147,15 @@ export class SelectWinnerUseCase {
       twitchUserId: winner.twitchUserId,
       twitchUsername: winner.twitchUsername,
     });
+
+    if (this.fairnessService && fairnessRollIndex !== null) {
+      await this.fairnessService.attachWinnerIdToRoll(
+        giveawayId,
+        fairnessRollIndex,
+        winnerRecord.id,
+        wonCount + 1 >= winnersCount,
+      );
+    }
 
     // Победитель записан, но розыгрыш остаётся ACTIVE.
     // Закрывает его только стример: «Завершить» в окне победителя или «В архив» на карточке.
@@ -150,13 +183,110 @@ export class SelectWinnerUseCase {
   }
 
   /**
-   * Pick a random candidate and verify rules at draw-time. The chat-join hot path no longer
-   * runs Helix-based eligibility checks (scale-independent registration), so all rule
-   * verification happens here, only for the few candidates we actually consider as winners.
-   *
-   * Loop: pickRandomCandidate → if rules → evaluateRules. On reject, persist `isEligible=false`
-   * + remove from Redis pool, then retry. Bounded by MAX_RULES_VERIFY_ATTEMPTS to avoid
-   * pathological cases where every single participant fails rules.
+   * Детерминированный криптографический выбор (Provably Fair HMAC-SHA256)
+   * с фиксацией канонического пула билетов и логированием каждого броска (включая отклонённые по правилам).
+   */
+  private async pickAndVerifyWinnerProvablyFair(
+    giveawayId: string,
+    rules: GiveawayRule | null,
+    accessToken: string,
+    channelId: string,
+    excludeUserIds: Set<string>,
+    excludeTwitchUserIds: Set<string>,
+  ): Promise<{ winner: RandomParticipantRow; rollIndex: number }> {
+    const fairness = this.fairnessService!;
+    const session = await fairness.ensureStreamerSession(giveawayId);
+
+    const allParticipants = await this.prisma.participant.findMany({
+      where: { giveawayId },
+      orderBy: [{ entryTimestamp: 'asc' }, { twitchUserId: 'asc' }],
+    });
+
+    if (allParticipants.length === 0) {
+      throw new BadRequestException('Нет участников для выбора победителя');
+    }
+
+    const participantByTwitchId = new Map(allParticipants.map((p) => [p.twitchUserId, p]));
+
+    const initialEligible = allParticipants.filter((p) => p.isEligible);
+    await fairness.snapshotPoolEntriesIfEmpty(
+      giveawayId,
+      initialEligible.length > 0 ? initialEligible : allParticipants,
+    );
+
+    const rejectedUserIds = new Set(excludeUserIds);
+    const rejectedTwitchUserIds = new Set(excludeTwitchUserIds);
+
+    for (let attempt = 0; attempt < MAX_RULES_VERIFY_ATTEMPTS; attempt++) {
+      const remainingFrozen = await fairness.getRemainingFrozenPool(giveawayId);
+      const poolCandidates = remainingFrozen.filter((entry) => {
+        const dbRow = participantByTwitchId.get(entry.twitchUserId);
+        if (!dbRow) return false;
+        if (rejectedUserIds.has(dbRow.userId)) return false;
+        if (rejectedTwitchUserIds.has(entry.twitchUserId)) return false;
+        return true;
+      });
+
+      if (poolCandidates.length === 0) {
+        throw new BadRequestException('Нет участников для выбора победителя');
+      }
+
+      const roll = await fairness.executeAndRecordRoll({
+        giveawayId,
+        serverSeed: session.serverSeed,
+        poolCandidates,
+        outcome: 'WON',
+      });
+
+      const matched = participantByTwitchId.get(roll.picked.twitchUserId);
+      if (!matched) {
+        throw new BadRequestException('Нет участников для выбора победителя');
+      }
+
+      const candidate: RandomParticipantRow = {
+        userId: matched.userId,
+        twitchUserId: matched.twitchUserId,
+        twitchUsername: matched.twitchUsername,
+      };
+
+      if (!rules || !accessToken || !this.rulesEngine) {
+        return { winner: candidate, rollIndex: roll.rollIndex };
+      }
+
+      const result = await this.rulesEngine.evaluateRules(
+        giveawayId,
+        { twitchUserId: candidate.twitchUserId, twitchUsername: candidate.twitchUsername },
+        rules,
+        accessToken,
+        channelId,
+      );
+
+      if (result.eligible) {
+        return { winner: candidate, rollIndex: roll.rollIndex };
+      }
+
+      this.logger.debug(
+        `Candidate ${candidate.twitchUsername} rejected by rules: ${result.rejectionReason} (attempt ${attempt + 1}/${MAX_RULES_VERIFY_ATTEMPTS})`,
+      );
+      await fairness.markRollRejectedByRules(giveawayId, roll.rollIndex, result.rejectionReason);
+      await fairness.updateEntryEligibility(
+        giveawayId,
+        candidate.twitchUserId,
+        false,
+        result.rejectionReason,
+      );
+      await this.markCandidateIneligible(giveawayId, candidate, result.rejectionReason);
+      rejectedUserIds.add(candidate.userId);
+      rejectedTwitchUserIds.add(candidate.twitchUserId);
+    }
+
+    throw new BadRequestException(
+      `После ${MAX_RULES_VERIFY_ATTEMPTS} попыток не нашли участника, удовлетворяющего правилам розыгрыша.`,
+    );
+  }
+
+  /**
+   * Fallback-путь выбора победителя (для юнит-тестов без FairnessService).
    */
   private async pickAndVerifyWinner(
     giveawayId: string,
@@ -181,8 +311,7 @@ export class SelectWinnerUseCase {
         throw new BadRequestException('Нет участников для выбора победителя');
       }
 
-      // No rules → take the first random candidate, no Helix calls.
-      if (!rules || !accessToken) {
+      if (!rules || !accessToken || !this.rulesEngine) {
         return candidate;
       }
 
@@ -211,13 +340,6 @@ export class SelectWinnerUseCase {
     );
   }
 
-  /**
-   * Pick a random participant honouring excludes. Tries (in order):
-   *   1. Redis SET fast-path (skipped for channel_points — Redis SET is uniform, ignores entryWeight)
-   *   2. SQL with isEligible=true filter (weighted by entryWeight)
-   *   3. SQL without eligibility filter (legacy safety net for older participants;
-   *      will likely be rejected by rules verification and demoted)
-   */
   private async pickRandomCandidate(
     giveawayId: string,
     excludeUserIds: Set<string>,
@@ -257,9 +379,6 @@ export class SelectWinnerUseCase {
     return fromAnySql[0] ?? null;
   }
 
-  /** Persist isEligible=false + reason; remove from Redis SET and decrement live count.
-   *  Uses srem return value as the source of truth for whether to decrement, so concurrent
-   *  rolls or retried calls don't double-count. */
   private async markCandidateIneligible(
     giveawayId: string,
     candidate: RandomParticipantRow,
@@ -273,35 +392,30 @@ export class SelectWinnerUseCase {
       .catch(() => undefined);
 
     const setKey = `giveaway:participants:${giveawayId}`;
-    const removed = await this.redisService.srem(setKey, candidate.twitchUserId).catch(() => 0);
-    if (removed && removed > 0) {
+    const removed = (await this.redisService.srem?.(setKey, candidate.twitchUserId).catch(() => 0)) ?? 0;
+    if (removed > 0) {
       await this.redisService
-        .getClient()
-        .decr(`giveaway:count:eligible:${giveawayId}`)
+        .getClient?.()
+        ?.decr(`giveaway:count:eligible:${giveawayId}`)
         .catch(() => undefined);
     }
   }
 
-  /**
-   * Pick random twitchUserId from Redis SET (SRANDMEMBER) excluding `excludeTwitchUserIds`.
-   * Returns null if pool is empty / fully excluded / picked user is missing in DB.
-   */
   private async pickFromRedisSet(
     giveawayId: string,
     excludeTwitchUserIds: Set<string>,
   ): Promise<RandomParticipantRow | null> {
+    if (typeof this.redisService.scard !== 'function') return null;
+
     const setKey = `giveaway:participants:${giveawayId}`;
 
-    // Быстрый чек: пуст ли SET (SCARD = O(1))
     const size = await this.redisService.scard(setKey);
     if (size === 0) return null;
 
-    // Если excluded больше самого пула — бессмысленно пытаться
     if (excludeTwitchUserIds.size >= size) return null;
 
     let pickedTwitchUserId: string | null = null;
 
-    // Если excluded мал относительно пула — одиночный SRANDMEMBER с retry
     if (excludeTwitchUserIds.size < size / 2) {
       for (let attempt = 0; attempt < REDIS_RANDMEMBER_MAX_RETRIES; attempt++) {
         const candidate = await this.redisService.srandmember(setKey);

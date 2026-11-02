@@ -3,7 +3,7 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { PromService } from '../metrics/prom.service.js';
 
 /** Кто первым зарегистрировал участника. */
-export type RegSource = 'eventsub';
+export type RegSource = 'eventsub' | 'irc';
 
 const REPORT_MS = 10_000;
 /** Полный поток строк метрик в лог (для активного наблюдения / теста на 75k). По умолчанию — тишина. */

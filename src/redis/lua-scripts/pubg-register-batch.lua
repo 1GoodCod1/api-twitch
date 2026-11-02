@@ -21,9 +21,10 @@ for i = 2, #ARGV, 2 do
     end
 end
 
-if totalAdded > 0 then
+local count = redis.call('SCARD', namesKey)
+if totalAdded > 0 and count == totalAdded then
     redis.call('EXPIRE', idsKey, ttl)
     redis.call('EXPIRE', namesKey, ttl)
 end
 
-return { redis.call('SCARD', namesKey), results }
+return { count, results }

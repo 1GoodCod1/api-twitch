@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   BadRequestException,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { RedisService } from '../redis/redis.service.js';
@@ -12,6 +13,7 @@ import { PublicService } from '../public/public.service.js';
 import { CreatePublicGiveawayDto } from './dto/public-giveaway.dto.js';
 import { PublicGiveawayAntiSpamService } from './public-giveaway-anti-spam.service.js';
 import { PromService } from '../metrics/prom.service.js';
+import { FairnessService } from '../fairness/fairness.service.js';
 import {
   PUBG_KEYS,
   PUBG_MAX_WINNERS,
@@ -24,6 +26,7 @@ import {
   type PublicGiveawayView,
   type PublicGiveawayWinner,
   type PublicGiveawayDrawState,
+  type PublicGiveawayFairnessRollBrief,
 } from './public-giveaway.constants.js';
 import type { ChatMessageEvent } from '../twitch-chat/chat-message-event.types.js';
 
@@ -37,6 +40,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
     private readonly publicService: PublicService,
     private readonly antiSpam: PublicGiveawayAntiSpamService,
     private readonly prom: PromService,
+    @Optional() private readonly fairnessService?: FairnessService,
   ) {}
 
   onModuleDestroy(): void {
@@ -53,6 +57,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
     anyMessage: boolean;
     winnersCount: number;
     endsAt?: number;
+    serverSeedHash?: string;
   }> {
     const anyMessage = !!dto.anyMessage;
     const keywords = anyMessage ? [] : this.normalizeKeywords(dto.keyword ?? '');
@@ -78,6 +83,24 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const durationSec = dto.durationSec && dto.durationSec > 0 ? Math.floor(dto.durationSec) : 0;
     const endsAt = durationSec > 0 ? createdAt + durationSec * 1000 : undefined;
 
+    let serverSeed: string | undefined;
+    let serverSeedHash: string | undefined;
+    if (this.fairnessService) {
+      const seedPair = await this.fairnessService.createPublicDrawSession({
+        giveawayId: id,
+        channelId: user.id,
+        channelLogin: user.login,
+        channelDisplayName: user.display_name,
+        channelAvatar: user.profile_image_url,
+        anyMessage,
+        keywords,
+        winnersCount,
+        createdAt,
+      });
+      serverSeed = seedPair.serverSeed;
+      serverSeedHash = seedPair.serverSeedHash;
+    }
+
     const meta: PublicGiveawayMeta = {
       id,
       channelId: user.id,
@@ -89,6 +112,8 @@ export class PublicGiveawayService implements OnModuleDestroy {
       createdAt,
       ...(endsAt && { endsAt }),
       ownerToken,
+      ...(serverSeed ? { serverSeed } : {}),
+      ...(serverSeedHash ? { serverSeedHash } : {}),
     };
 
     const client = this.redis.getClient();
@@ -125,7 +150,17 @@ export class PublicGiveawayService implements OnModuleDestroy {
     if (endsAt) this.scheduleAutoStop(id, endsAt - Date.now());
 
     this.logger.log(`Public giveaway ${id} started for #${user.login} (keywords: ${keywords.join(', ')})`);
-    return { id, ownerToken, channelId: user.id, channelLogin: user.login, keywords, anyMessage, winnersCount, endsAt };
+    return {
+      id,
+      ownerToken,
+      channelId: user.id,
+      channelLogin: user.login,
+      keywords,
+      anyMessage,
+      winnersCount,
+      endsAt,
+      ...(serverSeedHash ? { serverSeedHash } : {}),
+    };
   }
 
   async getPublic(id: string): Promise<PublicGiveawayView> {
@@ -140,8 +175,9 @@ export class PublicGiveawayService implements OnModuleDestroy {
       messages: parseInt(rawStats?.messages || '0', 10),
       duplicates: parseInt(rawStats?.duplicates || '0', 10),
     };
-    const { ownerToken: _ownerToken, ...rest } = meta;
+    const { ownerToken: _ownerToken, serverSeed: _serverSeed, ...rest } = meta;
     void _ownerToken;
+    void _serverSeed;
     return { ...rest, count, stats };
   }
 
@@ -154,15 +190,92 @@ export class PublicGiveawayService implements OnModuleDestroy {
     this.assertOwner(meta, ownerToken);
 
     const n = Math.min(PUBG_MAX_WINNERS, Math.max(1, count ?? meta.winnersCount));
-    const members = await this.redis.srandmemberCount(PUBG_KEYS.names(id), n);
-    if (members.length === 0) {
-      throw new BadRequestException('Нет участников для розыгрыша');
+    let winners: PublicGiveawayWinner[] = [];
+    let fairnessBlock: PublicGiveawayDrawState['fairness'] | undefined;
+
+    if (this.fairnessService && meta.serverSeed && typeof this.redis.smembers === 'function') {
+      const allMembers = await this.redis.smembers(PUBG_KEYS.names(id));
+      const startedAt = new Date(meta.createdAt);
+      const parsedCandidates = allMembers.map((m) => {
+        const parsed = this.parseMember(m);
+        return {
+          twitchUserId: parsed.twitchUserId || parsed.username.toLowerCase(),
+          twitchUsername: parsed.username,
+          entryWeight: 1,
+          entryTimestamp: startedAt,
+        };
+      });
+
+      if (parsedCandidates.length > 0) {
+        await this.fairnessService.syncPublicPoolEntries(id, parsedCandidates);
+      }
+      await this.fairnessService.markPublicRollsRerolled(id);
+
+      let currentPool = await this.fairnessService.getRemainingFrozenPool(id);
+      if (currentPool.length === 0 && parsedCandidates.length > 0) {
+        const snap = await this.fairnessService.syncPublicPoolEntries(id, parsedCandidates);
+        currentPool = snap.entries;
+      }
+      if (currentPool.length === 0) {
+        throw new BadRequestException('Нет участников для розыгрыша');
+      }
+
+      const targetSlots = Math.min(n, currentPool.length);
+      const rollBriefs: PublicGiveawayFairnessRollBrief[] = [];
+      const pickedMembersToRem: string[] = [];
+
+      for (let slot = 0; slot < targetSlots; slot++) {
+        const isLastSlot = slot === targetSlots - 1;
+        const roll = await this.fairnessService.executeAndRecordRoll({
+          giveawayId: id,
+          serverSeed: meta.serverSeed,
+          poolCandidates: currentPool,
+          outcome: 'WON',
+          revealSeed: isLastSlot,
+        });
+
+        winners.push({
+          twitchUserId: roll.picked.twitchUserId,
+          username: roll.picked.twitchUsername,
+        });
+        rollBriefs.push({
+          rollIndex: roll.rollIndex,
+          winningTicket: roll.rollView.winningTicket,
+          totalTickets: roll.rollView.totalTickets,
+          winnerUsername: roll.picked.twitchUsername,
+        });
+
+        currentPool = currentPool.filter((c) => c.twitchUserId !== roll.picked.twitchUserId);
+        for (const rawMember of allMembers) {
+          const pm = this.parseMember(rawMember);
+          const pmId = pm.twitchUserId || pm.username.toLowerCase();
+          if (pmId === roll.picked.twitchUserId) {
+            pickedMembersToRem.push(rawMember);
+          }
+        }
+      }
+
+      if (pickedMembersToRem.length > 0) {
+        await this.redis.srem(PUBG_KEYS.names(id), ...pickedMembersToRem);
+      }
+
+      fairnessBlock = {
+        giveawayId: id,
+        serverSeedHash: meta.serverSeedHash ?? '',
+        serverSeed: meta.serverSeed,
+        rolls: rollBriefs,
+      };
+    } else {
+      const members = await this.redis.srandmemberCount(PUBG_KEYS.names(id), n);
+      if (members.length === 0) {
+        throw new BadRequestException('Нет участников для розыгрыша');
+      }
+      winners = members.map((m) => this.parseMember(m));
+      await this.redis.srem(PUBG_KEYS.names(id), ...members);
     }
 
-    const winners = members.map((m) => this.parseMember(m));
     this.prom.incDraw();
     this.prom.incWinners(winners.length);
-    await this.redis.srem(PUBG_KEYS.names(id), ...members);
 
     const rawStats = await this.redis.getClient().hgetall(PUBG_KEYS.stats(id));
     const stats = {
@@ -176,6 +289,7 @@ export class PublicGiveawayService implements OnModuleDestroy {
       responseMessage: null,
       respondedAt: null,
       stats,
+      ...(fairnessBlock ? { fairness: fairnessBlock } : {}),
     };
     await this.redis.set(PUBG_KEYS.draw(id), JSON.stringify(drawState), PUBG_TTL_SEC);
     await this.redis.sadd(PUBG_KEYS.awaiting, id);
@@ -188,7 +302,10 @@ export class PublicGiveawayService implements OnModuleDestroy {
         id,
         channelId: meta.channelId,
         channelLogin: meta.channelLogin,
-        twitchUserIds: [ ...winners.map((w) => w.twitchUserId).filter(Boolean), ...winners.map((w) => w.username.toLowerCase()).filter(Boolean) ],
+        twitchUserIds: [
+          ...winners.map((w) => w.twitchUserId).filter(Boolean),
+          ...winners.map((w) => w.username.toLowerCase()).filter(Boolean),
+        ],
       }),
     );
 
@@ -216,7 +333,11 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const raw = await this.redis.get(PUBG_KEYS.draw(id));
     if (!raw) return false;
     const state = JSON.parse(raw) as PublicGiveawayDrawState;
-    const isWinner = state.winners.some((w) => (w.twitchUserId && w.twitchUserId === event.userId) || (w.username && event.username && w.username.toLowerCase() === event.username.toLowerCase()));
+    const isWinner = state.winners.some(
+      (w) =>
+        (w.twitchUserId && w.twitchUserId === event.userId) ||
+        (w.username && event.username && w.username.toLowerCase() === event.username.toLowerCase()),
+    );
     if (!isWinner) return false;
 
     const t = event.timestamp ? new Date(event.timestamp) : new Date();
@@ -264,13 +385,18 @@ export class PublicGiveawayService implements OnModuleDestroy {
     }
   }
 
-  /** Завершение набора: гасит таймер, чистит индексы, уведомляет runtime/IRC/WS. */
+  /** Завершение набора: гасит таймер, чистит индексы, уведомляет runtime/IRC/WS и раскрывает serverSeed. */
   private async endGiveaway(meta: PublicGiveawayMeta): Promise<void> {
     const id = meta.id;
     const timer = this.endTimers.get(id);
     if (timer) {
       clearTimeout(timer);
       this.endTimers.delete(id);
+    }
+
+    if (this.fairnessService && typeof this.redis.smembers === 'function') {
+      const remainingMembers = await this.redis.smembers(PUBG_KEYS.names(id)).catch(() => []);
+      await this.fairnessService.finalizePublicDrawSession(id, remainingMembers);
     }
 
     if (meta.status === 'active') {
@@ -299,11 +425,11 @@ export class PublicGiveawayService implements OnModuleDestroy {
       PUBG_REDIS_CHANNELS.ws,
       JSON.stringify({ event: 'pubg-ended', id, payload: { id } }),
     );
-    
+
     const rawStats = await this.redis.getClient().hgetall(PUBG_KEYS.stats(id));
     const messages = parseInt(rawStats?.messages || '0', 10);
     const duplicates = parseInt(rawStats?.duplicates || '0', 10);
-    
+
     this.prom.observeGiveawayEndStats(meta.channelLogin, messages, duplicates);
     this.logger.log(`Public giveaway ${id} ended (#${meta.channelLogin}). Stats: messages=${messages}, duplicates=${duplicates}`);
   }
@@ -333,5 +459,4 @@ export class PublicGiveawayService implements OnModuleDestroy {
     if (sep === -1) return { twitchUserId: '', username: member };
     return { twitchUserId: member.slice(0, sep), username: member.slice(sep + 1) };
   }
-
 }

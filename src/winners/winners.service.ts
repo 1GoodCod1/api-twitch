@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
+import { FairnessService } from '../fairness/fairness.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
@@ -21,6 +22,7 @@ export class WinnersService {
     private redisService: RedisService,
     private twitchService: TwitchService,
     private blockedUsersService: StreamerBlockedUsersService,
+    @Optional() private fairnessService?: FairnessService,
   ) {}
 
   async create(data: CreateWinnerDto): Promise<Winner> {
@@ -306,6 +308,7 @@ export class WinnersService {
         ...(reason ? { rerollReason: reason } : {}),
       },
     });
+    await this.fairnessService?.markRollOutcomeByWinnerId(winnerId, 'REROLLED', reason ?? 'NO_RESPONSE');
     await this.invalidateUserStats(current.twitchUserId);
     return updated;
   }
@@ -327,6 +330,7 @@ export class WinnersService {
       winner.twitchUsername,
       'Заблокирован при выборе победителя',
     );
+    await this.fairnessService?.markRollOutcomeByWinnerId(winnerId, 'BLOCKED', 'BLOCKED');
     await this.invalidateUserStats(winner.twitchUserId);
     return updated;
   }

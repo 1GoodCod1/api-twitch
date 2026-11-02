@@ -17,6 +17,7 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
   private readonly pendingWinnersByGiveaway = new Map<string, Set<string>>();
   private readonly awaitingResponseIds = new Set<string>();
   private readonly channelIdByGiveaway = new Map<string, string>();
+  private goWorkerActive = false;
   private eventsCallback?: (message: string) => void;
   private participantsTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -25,12 +26,22 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     private readonly prom: PromService,
   ) {}
 
+  isGoWorkerActive(): boolean {
+    return this.goWorkerActive;
+  }
+
   private syncActiveGauges(): void {
     this.prom.setActiveGiveaways(this.metaById.size);
     this.prom.setActiveChannels(this.activeByChannel.size);
   }
 
   private async pollParticipants(): Promise<void> {
+    try {
+      const alive = await this.redis.get(PUBG_KEYS.goWorkerAlive);
+      this.goWorkerActive = alive === '1';
+    } catch {
+      /* ignore */
+    }
     const ids = [...this.metaById.keys()];
     if (ids.length === 0) {
       this.prom.setParticipants(0);
@@ -166,6 +177,12 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
       };
       if (data.event === 'pubg-started' && data.meta) {
         this.register(data.meta);
+        void this.redis
+          .get(PUBG_KEYS.goWorkerAlive)
+          .then((v) => {
+            this.goWorkerActive = v === '1';
+          })
+          .catch(() => {});
       } else if (data.event === 'pubg-ended' && data.id) {
         this.unregister(data.id);
       } else if (data.event === 'pubg-winner-selected' && data.id && data.channelId && data.twitchUserIds) {

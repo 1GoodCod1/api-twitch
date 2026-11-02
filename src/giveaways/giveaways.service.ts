@@ -1,10 +1,12 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { ParticipantsService } from '../participants/participants.service.js';
+import { ParticipantRegistrationService } from '../participants/participant-registration.service.js';
 import { SelectWinnerUseCase } from '../giveaway-winners/select-winner.use-case.js';
 import { GiveawayTimerManager } from './giveaway-timer.manager.js';
 import { RulesEngineService } from '../rules-engine/rules-engine.service.js';
+import { FairnessService } from '../fairness/fairness.service.js';
 import { CreateGiveawayDto, GiveawayRulesDto } from './dto/create-giveaway.dto.js';
 import { UpdateGiveawayDto } from './dto/update-giveaway.dto.js';
 import { ChannelPointsEventSubService } from '../channel-points/channel-points-eventsub.service.js';
@@ -24,6 +26,8 @@ export class GiveawaysService implements OnModuleInit {
     private timerManager: GiveawayTimerManager,
     private rulesEngine: RulesEngineService,
     private channelPointsEventSub: ChannelPointsEventSubService,
+    @Optional() private fairnessService?: FairnessService,
+    @Optional() private participantRegistration?: ParticipantRegistrationService,
   ) {}
 
   onModuleInit(): void {
@@ -103,7 +107,7 @@ export class GiveawaysService implements OnModuleInit {
 
   async findAll(streamerId?: string): Promise<Giveaway[]> {
     const where: Prisma.GiveawayWhereInput = streamerId ? { streamerId } : {};
-    
+
     return this.prisma.giveaway.findMany({
       where,
       include: {
@@ -272,6 +276,10 @@ export class GiveawaysService implements OnModuleInit {
         include: { streamer: true },
       });
 
+      await this.fairnessService?.ensureStreamerSession(id).catch((err: unknown) =>
+        this.logger.warn(`Fairness init failed for ${id}: ${err instanceof Error ? err.message : String(err)}`),
+      );
+
       await this.redisService.expire(lockKey, withTimer ? giveaway.duration! * 60 : 24 * 60 * 60);
       await this.redisService.publish(
         'giveaway:events',
@@ -306,7 +314,7 @@ export class GiveawaysService implements OnModuleInit {
           );
       }
 
-      void this.channelPointsEventSub.ensureStreamOfflineSubscription(updated.streamerId).catch((err: unknown) =>
+      void this.channelPointsEventSub.ensureStreamOfflineSubscription?.(updated.streamerId)?.catch((err: unknown) =>
         this.logger.warn(`EventSub stream.offline: ${err instanceof Error ? err.message : String(err)}`),
       );
 
@@ -318,7 +326,7 @@ export class GiveawaysService implements OnModuleInit {
 
       return updated;
     } finally {
-      await this.redisService.getClient().del(streamerLockKey);
+      await this.redisService.getClient?.()?.del(streamerLockKey);
     }
   }
 
@@ -374,13 +382,22 @@ export class GiveawaysService implements OnModuleInit {
         streamerId: updated.streamerId,
       }),
     );
+
+    await this.participantRegistration?.forceFlush().catch(() => {});
+
     const existingWinner = await this.prisma.winner.findFirst({
       where: { giveawayId: id, status: 'WON' },
     });
     if (!existingWinner) {
       await this.selectWinner(id);
     }
-    await this.participantsService.clearByGiveawayId(id);
+
+    await this.fairnessService?.finalizeStreamerSession(id, 'ENDED').catch(() => {});
+    if (typeof this.participantsService.clearRedisByGiveawayId === 'function') {
+      await this.participantsService.clearRedisByGiveawayId(id);
+    } else {
+      await this.participantsService.clearByGiveawayId(id);
+    }
 
     return updated;
   }
@@ -439,6 +456,9 @@ export class GiveawaysService implements OnModuleInit {
     if (giveaway.status === GiveawayStatus.ENDED) {
       throw new BadRequestException('Cannot cancel ended giveaway');
     }
+
+    await this.participantRegistration?.forceFlush().catch(() => {});
+    await this.fairnessService?.finalizeStreamerSession(id, 'CANCELLED').catch(() => {});
 
     return this.prisma.giveaway.update({
       where: { id },
@@ -529,6 +549,7 @@ export class GiveawaysService implements OnModuleInit {
       select: { twitchChannelId: true },
     });
     await this.participantsService.clearByGiveawayId(id);
+    await this.fairnessService?.resetStreamerSessionOnRestart(id).catch(() => {});
     await this.redisService.publish(
       'giveaway:events',
       JSON.stringify({

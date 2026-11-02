@@ -27,6 +27,7 @@ describe('GiveawaysService', () => {
     description: null,
     duration: 10,
     status: GiveawayStatus.PENDING,
+    winnersCount: 1,
     startedAt: null,
     endedAt: null,
     winnerSelectedAt: null,
