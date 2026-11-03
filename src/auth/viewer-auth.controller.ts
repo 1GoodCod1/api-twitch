@@ -12,6 +12,7 @@ import {
 import type { Request, Response } from 'express';
 import { AuthGuard } from '@nestjs/passport';
 import { ViewerAuthService } from './viewer-auth.service.js';
+import { PublicService } from '../public/public.service.js';
 import { ViewerJwtAuthGuard } from './guards/viewer-jwt-auth.guard.js';
 import { OAuthExceptionFilter } from './filters/oauth-exception.filter.js';
 import { ConfigService } from '@nestjs/config';
@@ -27,6 +28,7 @@ export class ViewerAuthController {
     private viewerAuthService: ViewerAuthService,
     private configService: ConfigService,
     private authSessionFlow: AuthSessionFlowService,
+    private publicService: PublicService,
   ) {}
 
   private getFrontendUrl(): string {
@@ -75,6 +77,9 @@ export class ViewerAuthController {
         );
         return res.redirect(`${this.authSessionFlow.getFrontendBaseUrl()}/auth/callback`);
       }
+
+      // Фоновый прогрев подписок для мгновенного отображения при открытии дашборда
+      void this.publicService.warmupUserFollows(user.twitchUserId).catch(() => {});
 
       const token = this.viewerAuthService.issueSessionToken(user);
       this.viewerAuthService.applyViewerSessionCookie(res, token, this.isProd());

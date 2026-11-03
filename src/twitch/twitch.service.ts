@@ -347,6 +347,64 @@ export class TwitchService implements OnModuleInit {
   }
 
   /**
+   * Refreshes a Twitch user access token using their refresh token.
+   * Calls official Twitch OAuth endpoint: POST https://id.twitch.tv/oauth2/token
+   */
+  async refreshUserToken(refreshToken: string): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    expiresIn: number;
+    scope?: string[];
+  } | null> {
+    const clientId = this.configService.get<string>('TWITCH_CLIENT_ID');
+    const clientSecret = this.configService.get<string>('TWITCH_CLIENT_SECRET');
+    if (!clientId || !clientSecret || !refreshToken?.trim()) {
+      this.logger.warn('refreshUserToken: missing TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET or refreshToken');
+      return null;
+    }
+
+    try {
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken.trim(),
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+
+      const res = await fetch('https://id.twitch.tv/oauth2/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: body.toString(),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        this.logger.warn(`Failed to refresh Twitch user token: HTTP ${res.status} ${errText}`);
+        return null;
+      }
+
+      const data = (await res.json()) as {
+        access_token: string;
+        refresh_token: string;
+        expires_in: number;
+        scope?: string[];
+      };
+
+      return {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token,
+        expiresIn: data.expires_in,
+        scope: data.scope,
+      };
+    } catch (err) {
+      this.logger.error(`Error refreshing Twitch user token: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /**
    * Returns channels that userId follows.
    * Requires user access token with user:read:follows scope.
    * Uses Helix GET /channels/followed — official, ToS-safe.
@@ -355,18 +413,14 @@ export class TwitchService implements OnModuleInit {
     userId: string,
     userAccessToken: string,
   ): Promise<{ channelId: string; channelLogin: string; channelName: string; followedAt: string }[]> {
-    try {
-      const client = this.createUserApiClient(userAccessToken);
-      const result = await client.channels.getFollowedChannelsPaginated(userId).getAll();
-      return result.map((f) => ({
-        channelId: f.broadcasterId,
-        channelLogin: f.broadcasterName.toLowerCase(),
-        channelName: f.broadcasterDisplayName,
-        followedAt: f.followDate.toISOString(),
-      }));
-    } catch {
-      return [];
-    }
+    const client = this.createUserApiClient(userAccessToken);
+    const result = await client.channels.getFollowedChannelsPaginated(userId).getAll();
+    return result.map((f) => ({
+      channelId: f.broadcasterId,
+      channelLogin: f.broadcasterName.toLowerCase(),
+      channelName: f.broadcasterDisplayName,
+      followedAt: f.followDate.toISOString(),
+    }));
   }
 
   /**
@@ -377,18 +431,25 @@ export class TwitchService implements OnModuleInit {
   async getUserAvatarsBatch(userIds: string[], _appAccessToken: string = ''): Promise<Map<string, string>> {
     const result = new Map<string, string>();
     if (!userIds.length || !this.apiClient) return result;
+
+    const chunks: string[][] = [];
     for (let i = 0; i < userIds.length; i += HELIX_BATCH_USER_IDS) {
-      const chunk = userIds.slice(i, i + HELIX_BATCH_USER_IDS);
-      try {
-        // Public endpoint — always use app-token ApiClient
-        const users = await this.apiClient.users.getUsersByIds(chunk);
-        for (const u of users) {
-          if (u.profilePictureUrl) result.set(u.id, u.profilePictureUrl);
-        }
-      } catch {
-        // partial failure — continue with next chunk
-      }
+      chunks.push(userIds.slice(i, i + HELIX_BATCH_USER_IDS));
     }
+
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        try {
+          const users = await this.apiClient!.users.getUsersByIds(chunk);
+          for (const u of users) {
+            if (u.profilePictureUrl) result.set(u.id, u.profilePictureUrl);
+          }
+        } catch (err) {
+          this.logger.warn(`getUserAvatarsBatch chunk error: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }),
+    );
+
     return result;
   }
 

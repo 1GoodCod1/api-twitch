@@ -7,7 +7,7 @@ import { CryptoService } from '../common/crypto/crypto.service.js';
 import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types.js';
 
 const STATS_CACHE_TTL_SEC = 120;
-const FOLLOWS_CACHE_TTL_SEC = 300; // 5 min — follows list changes rarely
+const FOLLOWS_CACHE_TTL_SEC = 24 * 60 * 60; // 24 hours — follows change rarely and can be force-refreshed
 const USER_BY_LOGIN_CACHE_TTL_SEC = 3600; // 1 hour — channel id/login rarely changes
 
 export interface TwitchUserStats {
@@ -43,6 +43,7 @@ export interface TwitchUserStats {
 
 @Injectable()
 export class PublicService {
+  private readonly logger = new Logger(PublicService.name);
   constructor(
     private prisma: PrismaService,
     private redisService: RedisService,
@@ -217,38 +218,189 @@ export class PublicService {
     }
     return result;
   }
-  async getTwitchUserFollows(twitchUserId: string) {
-    const cacheKey = `twitch:follows:${twitchUserId}`;
-    const cached = await this.redisService.get(cacheKey);
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && (parsed.length === 0 || (parsed[0] && typeof parsed[0].avatarUrl === 'string' && parsed[0].avatarUrl.length > 0))) {
-          return parsed;
-        }
-      } catch { /* ignore */ }
+    /**
+   * Обновляет токен пользователя или стримера через refresh_token и сохраняет новые токены в базу данных.
+   */
+  private async refreshUserTwitchToken(
+    entityType: 'user' | 'streamer',
+    entityId: string,
+    encRefreshToken: string,
+  ): Promise<string> {
+    let plainRt: string;
+    try {
+      plainRt = this.cryptoService.decrypt(encRefreshToken);
+    } catch {
+      throw new ServiceUnavailableException('Could not decrypt refresh token. Please re-login.');
     }
+
+    const refreshed = await this.twitchService.refreshUserToken(plainRt);
+    if (!refreshed) {
+      throw new ServiceUnavailableException('Twitch session expired. Please re-login.');
+    }
+
+    const newEncAt = this.cryptoService.encrypt(refreshed.accessToken);
+    const newEncRt = this.cryptoService.encrypt(refreshed.refreshToken);
+    const newExpiresAt = new Date(Date.now() + refreshed.expiresIn * 1000);
+
+    if (entityType === 'user') {
+      await this.prisma.user.update({
+        where: { id: entityId },
+        data: {
+          accessToken: newEncAt,
+          refreshToken: newEncRt,
+          tokenExpiresAt: newExpiresAt,
+        },
+      });
+    } else {
+      await this.prisma.streamer.update({
+        where: { id: entityId },
+        data: {
+          accessToken: newEncAt,
+          refreshToken: newEncRt,
+          tokenExpiresAt: newExpiresAt,
+        },
+      });
+    }
+
+    this.logger.log(`Successfully refreshed Twitch OAuth token for ${entityType} ${entityId}`);
+    return refreshed.accessToken;
+  }
+
+  /**
+   * Получает действующий расшифрованный access_token для пользователя Twitch (зрителя или стримера).
+   * Автоматически обновляет его при приближении окончания срока действия.
+   */
+  async getValidTwitchUserAccessToken(twitchUserId: string): Promise<{
+    token: string;
+    entityType: 'user' | 'streamer';
+    entityId: string;
+    encRefreshToken: string | null;
+  }> {
     const user = await this.prisma.user.findUnique({
       where: { twitchUserId },
-      select: { accessToken: true },
+      select: { id: true, accessToken: true, refreshToken: true, tokenExpiresAt: true },
     });
 
-    if (!user?.accessToken) {
+    let entityType: 'user' | 'streamer' = 'user';
+    let entityId = user?.id;
+    let encAccessToken = user?.accessToken;
+    let encRefreshToken = user?.refreshToken ?? null;
+    let expiresAt = user?.tokenExpiresAt;
+
+    if (!encAccessToken) {
+      const streamer = await this.prisma.streamer.findUnique({
+        where: { twitchChannelId: twitchUserId },
+        select: { id: true, accessToken: true, refreshToken: true, tokenExpiresAt: true },
+      });
+      if (streamer?.accessToken) {
+        entityType = 'streamer';
+        entityId = streamer.id;
+        encAccessToken = streamer.accessToken;
+        encRefreshToken = streamer.refreshToken ?? null;
+        expiresAt = streamer.tokenExpiresAt;
+      }
+    }
+
+    if (!encAccessToken || !entityId) {
       throw new ServiceUnavailableException(
         'Follow list is only available for users who have logged in with Twitch on this site.',
       );
     }
 
-    let plainToken: string;
+    const now = Date.now();
+    const isExpiringSoon = expiresAt ? expiresAt.getTime() - now < 5 * 60 * 1000 : false;
+
+    if (isExpiringSoon && encRefreshToken) {
+      try {
+        const refreshedToken = await this.refreshUserTwitchToken(entityType, entityId, encRefreshToken);
+        return { token: refreshedToken, entityType, entityId, encRefreshToken };
+      } catch (err) {
+        this.logger.warn(`Proactive token refresh failed for ${twitchUserId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
     try {
-      plainToken = this.cryptoService.decrypt(user.accessToken);
+      const plain = this.cryptoService.decrypt(encAccessToken);
+      return { token: plain, entityType, entityId, encRefreshToken };
     } catch {
       throw new ServiceUnavailableException('Could not read user credentials. Please re-login.');
     }
+  }
 
-    const follows = await this.twitchService.getFollowedChannels(twitchUserId, plainToken);
+  /**
+   * Фоновый асинхронный прогрев подписок пользователя сразу после входа.
+   */
+  async warmupUserFollows(twitchUserId: string): Promise<void> {
+    try {
+      await this.getTwitchUserFollows(twitchUserId, false);
+    } catch (err) {
+      this.logger.warn(`warmupUserFollows failed for ${twitchUserId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
-    // Enrich with avatars via Helix /users batch — official, ToS-safe
+  /**
+   * Получает список каналов, на которые подписан пользователь.
+   * - Поддерживает кэш (24ч) в Redis для мгновенного ответа
+   * - Поддерживает принудительное обновление force=true
+   * - Автоматически обновляет истекшие токены Twitch OAuth
+   * - При временном сбое внешнего API отдает кэш (если есть) вместо падения
+   */
+  async getTwitchUserFollows(twitchUserId: string, force = false) {
+    const cacheKey = `twitch:follows:${twitchUserId}`;
+
+    if (!force) {
+      const cached = await this.redisService.get(cacheKey);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+
+    let authData = await this.getValidTwitchUserAccessToken(twitchUserId);
+    let follows: { channelId: string; channelLogin: string; channelName: string; followedAt: string }[];
+
+    try {
+      follows = await this.twitchService.getFollowedChannels(twitchUserId, authData.token);
+    } catch (firstErr) {
+      this.logger.warn(`Twitch getFollowedChannels failed for ${twitchUserId}: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`);
+
+      if (authData.encRefreshToken) {
+        try {
+          const freshToken = await this.refreshUserTwitchToken(
+            authData.entityType,
+            authData.entityId,
+            authData.encRefreshToken,
+          );
+          authData.token = freshToken;
+          follows = await this.twitchService.getFollowedChannels(twitchUserId, freshToken);
+        } catch (refreshErr) {
+          this.logger.error(`Token refresh and retry failed for ${twitchUserId}: ${refreshErr instanceof Error ? refreshErr.message : String(refreshErr)}`);
+
+          const fallback = await this.redisService.get(cacheKey);
+          if (fallback) {
+            try {
+              const parsed = JSON.parse(fallback);
+              if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            } catch { /* ignore */ }
+          }
+          throw refreshErr;
+        }
+      } else {
+        const fallback = await this.redisService.get(cacheKey);
+        if (fallback) {
+          try {
+            const parsed = JSON.parse(fallback);
+            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          } catch { /* ignore */ }
+        }
+        throw firstErr;
+      }
+    }
+
     const appToken = await this.getAppAccessToken();
     if (appToken && follows.length > 0) {
       const ids = follows.map((f) => f.channelId);

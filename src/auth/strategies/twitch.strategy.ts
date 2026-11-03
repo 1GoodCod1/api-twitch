@@ -49,6 +49,7 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
       callbackURL: configService.getOrThrow<string>('TWITCH_REDIRECT_URI'),
       scope: [
         'user:read:email',
+        'user:read:follows',
         'channel:read:subscriptions',
         'moderator:read:followers',
         'channel:read:redemptions',

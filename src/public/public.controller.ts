@@ -41,9 +41,13 @@ export class PublicController {
   }
 
   @Get('twitch/user/by-id/:userId/follows')
-  async getTwitchUserFollows(@Param('userId') userId: string) {
+  async getTwitchUserFollows(
+    @Param('userId') userId: string,
+    @Query('force') force?: string,
+  ) {
     if (!userId?.trim()) throw new BadRequestException('userId is required');
-    return this.publicService.getTwitchUserFollows(userId.trim());
+    const shouldForce = force === 'true' || force === '1';
+    return this.publicService.getTwitchUserFollows(userId.trim(), shouldForce);
   }
 
   @Get('twitch/search')
