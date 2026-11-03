@@ -23,8 +23,7 @@ import { StreamersModule } from '../streamers/streamers.module.js';
 import { TwitchModule } from '../twitch/twitch.module.js';
 import { RedisModule } from '../redis/redis.module.js';
 import { UsersModule } from '../users/users.module.js';
-import { CryptoModule } from '../common/crypto/crypto.module.js';
-import { PublicModule } from '../public/public.module.js';
+import { CryptoModule } from '../common/crypto/crypto.module.js';
 
 @Module({
   imports: [
@@ -46,7 +45,6 @@ import { PublicModule } from '../public/public.module.js';
     RedisModule,
     UsersModule,
     CryptoModule,
-    PublicModule,
   ],
   controllers: [AuthController, ViewerAuthController],
   providers: [
