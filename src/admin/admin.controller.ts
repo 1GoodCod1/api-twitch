@@ -9,13 +9,15 @@ import {
   Query,
   UseGuards,
   Res,
+  Req,
   UseInterceptors,
   ClassSerializerInterceptor,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AdminCrudService } from './admin-crud.service.js';
 import { AdminReactAdminService } from './admin-react-admin.service.js';
+import { AdminAuditService, actorFromRequest } from './admin-audit.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { AdminGuard } from '../auth/guards/admin.guard.js';
 
@@ -36,6 +38,7 @@ export class AdminController {
   constructor(
     private readonly adminCrud: AdminCrudService,
     private readonly adminReactAdmin: AdminReactAdminService,
+    private readonly audit: AdminAuditService,
   ) {}
 
   private applyReactAdminContentRange(
@@ -64,10 +67,7 @@ export class AdminController {
   }
 
   @Get(':resource/many')
-  async getMany(
-    @Param('resource') resource: string,
-    @Query('id') ids: string[],
-  ) {
+  async getMany(@Param('resource') resource: string, @Query('id') ids: string[]) {
     return this.adminCrud.getMany(resource, ids);
   }
 
@@ -84,19 +84,13 @@ export class AdminController {
   }
 
   @Get(':resource/:id')
-  async getOne(
-    @Param('resource') resource: string,
-    @Param('id') id: string,
-  ) {
+  async getOne(@Param('resource') resource: string, @Param('id') id: string) {
     return this.adminCrud.getOne(resource, id);
   }
 
   @Post(':resource')
   @Throttle({ default: { limit: 20, ttl: 60000 } })
-  async create(
-    @Param('resource') resource: string,
-    @Body() data: Record<string, unknown>,
-  ) {
+  async create(@Param('resource') resource: string, @Body() data: Record<string, unknown>) {
     return this.adminCrud.create(resource, data);
   }
 
@@ -106,16 +100,36 @@ export class AdminController {
     @Param('resource') resource: string,
     @Param('id') id: string,
     @Body() data: Record<string, unknown>,
+    @Req() req: Request,
   ) {
-    return this.adminCrud.update(resource, id, data);
+    const before = (await this.adminCrud.getOne(resource, id)) as Record<string, unknown>;
+    const after = (await this.adminCrud.update(resource, id, data)) as Record<string, unknown>;
+    const changed = Object.keys(after).filter(
+      (k) => k !== 'updatedAt' && JSON.stringify(before[k]) !== JSON.stringify(after[k]),
+    );
+    await this.audit.log(actorFromRequest(req), {
+      action: 'update',
+      resource,
+      resourceId: id,
+      summary: changed.length ? `Изменено: ${changed.join(', ')}` : 'Без изменений',
+      before: Object.fromEntries(changed.map((k) => [k, before[k]])),
+      after: Object.fromEntries(changed.map((k) => [k, after[k]])),
+    });
+    return after;
   }
 
   @Delete(':resource/:id')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
-  async delete(
-    @Param('resource') resource: string,
-    @Param('id') id: string,
-  ) {
-    return this.adminCrud.removeResource(resource, id);
+  async delete(@Param('resource') resource: string, @Param('id') id: string, @Req() req: Request) {
+    const before = await this.adminCrud.getOne(resource, id);
+    const result = await this.adminCrud.removeResource(resource, id);
+    await this.audit.log(actorFromRequest(req), {
+      action: 'delete',
+      resource,
+      resourceId: id,
+      summary: 'Запись удалена',
+      before,
+    });
+    return result;
   }
 }

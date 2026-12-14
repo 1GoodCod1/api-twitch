@@ -54,6 +54,9 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
         'moderator:read:followers',
         'channel:read:redemptions',
         'channel:manage:redemptions',
+        'moderation:read',
+        // Список зрителей в чате — для watchtime (Helix Get Chatters)
+        'moderator:read:chatters',
       ],
       state: true,
       passReqToCallback: true,
@@ -64,8 +67,8 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
    * Переопределяем получение профиля через Twitch Helix API.
    */
   async userProfile(
-    accessToken: string, 
-    done: (err?: Error | null, profile?: TwitchProfile) => void
+    accessToken: string,
+    done: (err?: Error | null, profile?: TwitchProfile) => void,
   ): Promise<void> {
     try {
       const user = await this.twitchService.getCurrentUser(accessToken);
@@ -75,7 +78,7 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
           undefined,
         );
       }
-      
+
       const profile: TwitchProfile = {
         provider: 'twitch',
         id: user.id,
@@ -92,16 +95,11 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
           broadcaster_type: user.broadcaster_type,
         },
       };
-      
+
       done(null, profile);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      done(
-        new UnauthorizedException(
-          `Failed to fetch user profile: ${msg}`,
-        ),
-        undefined,
-      );
+      done(new UnauthorizedException(`Failed to fetch user profile: ${msg}`), undefined);
     }
   }
 
@@ -128,9 +126,7 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
       };
 
       const expiresIn =
-        typeof params?.expires_in === 'number' && params.expires_in > 0
-          ? params.expires_in
-          : 86400;
+        typeof params?.expires_in === 'number' && params.expires_in > 0 ? params.expires_in : 86400;
 
       const tokens = {
         access_token: accessToken,
@@ -138,9 +134,11 @@ export class TwitchStrategy extends PassportStrategy(OAuth2Strategy, 'twitch', 6
         expires_in: expiresIn,
       };
 
+      const preferAssistant = req.cookies?.['oauth_origin'] === 'assistant';
       const streamer = await this.authService.validateTwitchStreamer(
         twitchProfile,
         tokens,
+        preferAssistant,
       );
 
       return {

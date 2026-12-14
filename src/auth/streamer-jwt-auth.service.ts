@@ -5,7 +5,12 @@ import { randomUUID } from 'node:crypto';
 import type { Streamer } from '@prisma/client';
 import { StreamersService } from '../streamers/streamers.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
-import type { StreamerAccessJwtPayload } from './types/streamer-access-jwt.types.js';
+import { StreamerAssistantService } from './streamer-assistant.service.js';
+import {
+  FULL_ASSISTANT_PERMISSIONS,
+  type StreamerAccessJwtPayload,
+  type StreamerWithSessionActor,
+} from './types/streamer-access-jwt.types.js';
 import { parseAccessTokenExpiry, parseRefreshTokenExpiry } from './constants.js';
 import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
@@ -13,6 +18,8 @@ export interface RefreshTokenPayload {
   sub: string;
   jti: string;
   type: 'refresh';
+  actorRole?: 'OWNER' | 'ASSISTANT';
+  actorTwitchId?: string;
 }
 
 @Injectable()
@@ -32,6 +39,7 @@ export class StreamerJwtAuthService {
     private streamersService: StreamersService,
     private configService: ConfigService,
     private twitchService: TwitchService,
+    private assistantService: StreamerAssistantService,
   ) {
     this.atExpiresIn = configService.get<string>('AT_EXPIRES_IN') || '15m';
     this.rtExpiresIn = configService.get<string>('RT_EXPIRES_IN') || '7d';
@@ -45,24 +53,39 @@ export class StreamerJwtAuthService {
     return parseRefreshTokenExpiry(this.rtExpiresIn);
   }
 
-  login(streamer: Streamer, sessionId?: string) {
-    const jti = sessionId || this.generateSessionId();
+  sessionOwnerKeyForStreamer(streamer: StreamerWithSessionActor): string {
+    const actor = streamer.__sessionActor;
+    if (actor?.isAssistant) {
+      return this.assistantService.assistantSessionOwnerKey(streamer.id, actor.twitchUserId);
+    }
+    return streamer.id;
+  }
 
-    const atPayload = {
+  login(streamer: StreamerWithSessionActor, sessionId?: string) {
+    const jti = sessionId || this.generateSessionId();
+    const actor = streamer.__sessionActor;
+
+    const atPayload: StreamerAccessJwtPayload = {
       sub: streamer.id,
       twitchChannelId: streamer.twitchChannelId,
       username: streamer.twitchUsername,
       role: streamer.role ?? 'STREAMER',
       jti,
+      actorRole: actor?.isAssistant ? 'ASSISTANT' : 'OWNER',
+      actorTwitchId: actor?.isAssistant ? actor.twitchUserId : streamer.twitchChannelId,
+      actorUsername: actor?.isAssistant ? actor.twitchUsername : streamer.twitchUsername,
+      actorDisplayName: actor?.isAssistant ? actor.displayName : streamer.twitchChannelName,
+      actorAvatar: actor?.isAssistant ? actor.twitchAvatar : streamer.twitchAvatar,
     };
 
     const rtPayload: RefreshTokenPayload = {
       sub: streamer.id,
       jti,
       type: 'refresh',
+      actorRole: actor?.isAssistant ? 'ASSISTANT' : 'OWNER',
+      actorTwitchId: actor?.isAssistant ? actor.twitchUserId : streamer.twitchChannelId,
     };
 
-    // StringValue cast required — expiresIn accepts string values like '15m', '7d'
     const access_token = this.jwtService.sign(atPayload, { expiresIn: this.atExpiresIn as never });
     const refresh_token = this.jwtService.sign(rtPayload, { expiresIn: this.rtExpiresIn as never });
 
@@ -79,6 +102,11 @@ export class StreamerJwtAuthService {
         profileImageUrl: streamer.twitchAvatar ?? undefined,
         displayName: streamer.twitchChannelName ?? undefined,
         role: streamer.role ?? 'STREAMER',
+        accessRole: actor?.isAssistant ? ('ASSISTANT' as const) : ('OWNER' as const),
+        actor: actor ?? null,
+        permissions: actor?.isAssistant
+          ? { ...actor.permissions }
+          : { ...FULL_ASSISTANT_PERMISSIONS },
       },
     };
   }
@@ -110,11 +138,6 @@ export class StreamerJwtAuthService {
     return bt;
   }
 
-  /**
-   * Админ, обход по логину, свежая активность эфира/VOD/клипа (STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS) — всегда.
-   * Иначе — Twitch Affiliate/Partner.
-   * Null от Helix трактуем как «нет данных» и не режем запросы при падении Twitch / без client credentials (деградация).
-   */
   async assertEligibleForStreamerSession(streamer: Streamer): Promise<void> {
     const twitchId = `${streamer.twitchChannelId ?? ''}`.trim();
     if (!twitchId) {
@@ -125,7 +148,9 @@ export class StreamerJwtAuthService {
 
     const bt = await this.getCachedBroadcasterType(twitchId);
     if (bt === null) {
-      this.logger.debug(`Broadcaster eligibility skipped (Twitch unavailable): twitchId=${twitchId}`);
+      this.logger.debug(
+        `Broadcaster eligibility skipped (Twitch unavailable): twitchId=${twitchId}`,
+      );
       return;
     }
     if (bt !== 'affiliate' && bt !== 'partner') {
@@ -139,12 +164,32 @@ export class StreamerJwtAuthService {
     }
   }
 
-  async validateJwtPayload(payload: { sub: string }): Promise<Streamer> {
+  async validateJwtPayload(payload: {
+    sub: string;
+    actorRole?: 'OWNER' | 'ASSISTANT';
+    actorTwitchId?: string;
+  }): Promise<StreamerWithSessionActor> {
     const streamer = await this.streamersService.findById(payload.sub);
-    if (!streamer) {
+    if (!streamer || !streamer.isActive) {
       throw new UnauthorizedException();
     }
+
     await this.assertEligibleForStreamerSession(streamer);
+
+    if (payload.actorRole === 'ASSISTANT') {
+      if (!payload.actorTwitchId) {
+        throw new UnauthorizedException('Missing assistant Twitch ID');
+      }
+      const assistant = await this.assistantService.getRawForStreamer(streamer.id);
+      if (!assistant || assistant.twitchUserId !== payload.actorTwitchId) {
+        throw new UnauthorizedException('Доступ ассистента был отозван стримером');
+      }
+      return {
+        ...streamer,
+        __sessionActor: this.assistantService.toSessionActor(assistant),
+      };
+    }
+
     return streamer;
   }
 
@@ -158,7 +203,7 @@ export class StreamerJwtAuthService {
 
   decodeSessionClaims(
     token: string | undefined,
-  ): Pick<StreamerAccessJwtPayload, 'sub' | 'jti'> | null {
+  ): Pick<StreamerAccessJwtPayload, 'sub' | 'jti' | 'actorRole' | 'actorTwitchId'> | null {
     if (!token) return null;
     const decoded = this.jwtService.decode(token);
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null;
@@ -166,6 +211,11 @@ export class StreamerJwtAuthService {
     const sub = o.sub;
     const jti = o.jti;
     if (typeof sub !== 'string' || typeof jti !== 'string') return null;
-    return { sub, jti };
+    return {
+      sub,
+      jti,
+      actorRole: o.actorRole === 'ASSISTANT' ? 'ASSISTANT' : 'OWNER',
+      actorTwitchId: typeof o.actorTwitchId === 'string' ? o.actorTwitchId : undefined,
+    };
   }
 }

@@ -63,8 +63,16 @@ export function parseReactAdminCollectionQuery(
     }
   } catch {
     if (options.legacyRestAsFilters) {
-      const { _sort, _order, _start, _end, filter: _f, range: _r, sort: _s, ...restFilters } =
-        query;
+      const {
+        _sort,
+        _order,
+        _start,
+        _end,
+        filter: _f,
+        range: _r,
+        sort: _s,
+        ...restFilters
+      } = query;
       filters = restFilters;
       start = parseInt(String(_start ?? ''), 10) || 0;
       end = parseInt(String(_end ?? ''), 10) || 10;
@@ -74,8 +82,7 @@ export function parseReactAdminCollectionQuery(
       start = parseInt(String(query._start ?? ''), 10) || 0;
       end = parseInt(String(query._end ?? ''), 10) || 10;
       sortField = typeof query._sort === 'string' ? query._sort : undefined;
-      sortOrder =
-        typeof query._order === 'string' ? (query._order as 'ASC' | 'DESC') : undefined;
+      sortOrder = typeof query._order === 'string' ? (query._order as 'ASC' | 'DESC') : undefined;
     }
   }
 

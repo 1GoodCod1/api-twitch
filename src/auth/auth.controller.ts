@@ -12,11 +12,13 @@ import {
   BadRequestException,
   Logger,
   Param,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthGuard } from '@nestjs/passport';
 import { AuthService } from './auth.service.js';
 import { AuthSessionFlowService } from './auth-session-flow.service.js';
+import { StreamerAssistantService } from './streamer-assistant.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { SessionGuard } from './guards/session.guard.js';
 import { RefreshTokenGuard } from './guards/refresh-token.guard.js';
@@ -24,7 +26,7 @@ import { CurrentUser } from './decorators/current-user.decorator.js';
 import { OAuthExceptionFilter } from './filters/oauth-exception.filter.js';
 import { STREAMER_SESSION_COOKIE } from './constants.js';
 import { getClientIp } from './utils/auth-http.util.js';
-import type { Streamer } from '@prisma/client';
+import type { StreamerWithSessionActor } from './types/streamer-access-jwt.types.js';
 
 @Controller('auth')
 export class AuthController {
@@ -33,7 +35,20 @@ export class AuthController {
   constructor(
     private authService: AuthService,
     private authSessionFlow: AuthSessionFlowService,
+    private assistantService: StreamerAssistantService,
   ) {}
+
+  @Get('twitch-assistant')
+  async twitchAssistantInit(@Res() res: Response) {
+    res.cookie('oauth_origin', 'assistant', {
+      httpOnly: true,
+      secure: this.authSessionFlow.isProduction(),
+      sameSite: 'lax',
+      maxAge: 5 * 60 * 1000,
+      path: '/',
+    });
+    return res.redirect('/auth/viewer/twitch');
+  }
 
   @Get('twitch-admin')
   async twitchAdminInit(@Res() res: Response) {
@@ -58,7 +73,7 @@ export class AuthController {
   @UseGuards(AuthGuard('twitch'))
   @UseFilters(OAuthExceptionFilter)
   async twitchCallback(@Req() req: Request, @Res() res: Response) {
-    const streamer = req.user as Streamer | undefined;
+    const streamer = req.user as StreamerWithSessionActor | undefined;
     if (!streamer?.id) {
       this.logger.error(
         `Twitch callback: req.user has no id (keys=${streamer && typeof streamer === 'object' ? Object.keys(streamer as object).join(',') : 'n/a'})`,
@@ -110,43 +125,80 @@ export class AuthController {
     if (!req.user) {
       throw new UnauthorizedException();
     }
-    const streamer = req.user as Streamer;
-    const { streamer: payload, accessToken, refreshToken, atMaxAgeSec, rtMaxAgeSec } =
+    const streamer = req.user as StreamerWithSessionActor;
+    const { accessToken, refreshToken, atMaxAgeSec, rtMaxAgeSec } =
       await this.authSessionFlow.rotateSession(req, streamer);
     this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, atMaxAgeSec);
     this.authSessionFlow.applyRefreshCookie(res, refreshToken, rtMaxAgeSec);
-    return res.status(200).json({ streamer: payload });
+    const fullProfile = await this.authService.getProfileForClient(streamer);
+    return res.status(200).json({ streamer: fullProfile });
+  }
+
+  /** Переключение между своим каналом и каналом стримера, где пользователь закреплён ассистентом по Twitch ID */
+  @Post('switch-workspace')
+  @UseGuards(JwtAuthGuard)
+  async switchWorkspace(
+    @CurrentUser() user: StreamerWithSessionActor,
+    @Body('streamerId') targetStreamerId: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (!targetStreamerId) {
+      throw new BadRequestException('streamerId is required');
+    }
+    const actorTwitchId = user.__sessionActor?.isAssistant
+      ? user.__sessionActor.twitchUserId
+      : user.twitchChannelId;
+    const target = await this.assistantService.resolveWorkspaceTarget(
+      actorTwitchId,
+      targetStreamerId,
+    );
+    const { accessToken, refreshToken, atMaxAgeSec, rtMaxAgeSec } =
+      await this.authSessionFlow.rotateSession(req, target);
+    this.authSessionFlow.applyStreamerSessionCookie(res, accessToken, atMaxAgeSec);
+    this.authSessionFlow.applyRefreshCookie(res, refreshToken, rtMaxAgeSec);
+    const fullProfile = await this.authService.getProfileForClient(target);
+    return res.status(200).json({ streamer: fullProfile });
   }
 
   @Get('sessions')
   @UseGuards(JwtAuthGuard, SessionGuard)
-  async getActiveSessions(@CurrentUser() user: Streamer) {
-    return this.authSessionFlow.listActiveSessionsForClient(user.id);
+  async getActiveSessions(@CurrentUser() user: StreamerWithSessionActor) {
+    const ownerKey = user.__sessionActor?.isAssistant
+      ? this.assistantService.assistantSessionOwnerKey(user.id, user.__sessionActor.twitchUserId)
+      : user.id;
+    return this.authSessionFlow.listActiveSessionsForClient(ownerKey);
   }
 
   @Delete('sessions/all')
   @UseGuards(JwtAuthGuard, SessionGuard)
   async terminateAllSessions(
-    @CurrentUser() user: Streamer,
+    @CurrentUser() user: StreamerWithSessionActor,
     @Req() req: Request,
     @Body() body: { exceptCurrent?: boolean },
   ) {
+    const ownerKey = user.__sessionActor?.isAssistant
+      ? this.assistantService.assistantSessionOwnerKey(user.id, user.__sessionActor.twitchUserId)
+      : user.id;
     let currentSessionId: string | undefined;
     if (body.exceptCurrent !== false) {
       currentSessionId = this.authSessionFlow.sessionIdFromCookieToken(
         req.cookies?.[STREAMER_SESSION_COOKIE],
       );
     }
-    return this.authSessionFlow.terminateAllExceptCurrent(user.id, currentSessionId);
+    return this.authSessionFlow.terminateAllExceptCurrent(ownerKey, currentSessionId);
   }
 
   @Delete('sessions/:sessionId')
   @UseGuards(JwtAuthGuard, SessionGuard)
   async terminateSession(
-    @CurrentUser() user: Streamer,
+    @CurrentUser() user: StreamerWithSessionActor,
     @Param('sessionId') sessionId: string,
   ) {
-    await this.authSessionFlow.terminateUserSession(user.id, sessionId);
+    const ownerKey = user.__sessionActor?.isAssistant
+      ? this.assistantService.assistantSessionOwnerKey(user.id, user.__sessionActor.twitchUserId)
+      : user.id;
+    await this.authSessionFlow.terminateUserSession(ownerKey, sessionId);
     return {
       success: true,
       message: 'Session terminated',
@@ -161,8 +213,15 @@ export class AuthController {
     if (!code) {
       throw new BadRequestException('Authorization code is required');
     }
-    const clientId = process.env.DONATIONALERTS_CLIENT_ID || '20629';
-    const clientSecret = process.env.DONATIONALERTS_CLIENT_SECRET || 'QXsG9M7qjppoewnvEhSw8CyPtnSFOOVO52Hj46LB';
+    // Ключи только из окружения: секрет в коде попадает в сборку и репозиторий
+    const clientId = (process.env.DONATIONALERTS_CLIENT_ID || '').trim();
+    const clientSecret = (process.env.DONATIONALERTS_CLIENT_SECRET || '').trim();
+    if (!clientId || !clientSecret) {
+      this.logger.error(
+        'DonationAlerts: не заданы DONATIONALERTS_CLIENT_ID / DONATIONALERTS_CLIENT_SECRET',
+      );
+      throw new ServiceUnavailableException('DonationAlerts не настроен на сервере');
+    }
     this.logger.log(`Exchanging DA code with client_id=${clientId}, redirect_uri=${redirectUri}`);
 
     const params = new URLSearchParams({
@@ -182,7 +241,9 @@ export class AuthController {
     const data = await response.json();
     if (!response.ok) {
       this.logger.error(`DonationAlerts token exchange failed: ${JSON.stringify(data)}`);
-      throw new BadRequestException(data?.message || data?.error_description || 'DonationAlerts token exchange failed');
+      throw new BadRequestException(
+        data?.message || data?.error_description || 'DonationAlerts token exchange failed',
+      );
     }
 
     let socketConnectionToken: string | undefined;
@@ -225,7 +286,9 @@ export class AuthController {
       });
       const userJson = await userRes.json();
       if (!userRes.ok) {
-        throw new BadRequestException(userJson?.message || 'Failed to fetch DonationAlerts socket token');
+        throw new BadRequestException(
+          userJson?.message || 'Failed to fetch DonationAlerts socket token',
+        );
       }
       return {
         socket_connection_token: userJson?.data?.socket_connection_token,

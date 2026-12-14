@@ -2,11 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import type { Streamer } from '@prisma/client';
 import { SessionService } from './services/session.service.js';
 import { StreamerJwtAuthService } from './streamer-jwt-auth.service.js';
 import { STREAMER_SESSION_COOKIE, STREAMER_REFRESH_COOKIE } from './constants.js';
 import { getClientIp } from './utils/auth-http.util.js';
+import type { StreamerWithSessionActor } from './types/streamer-access-jwt.types.js';
 
 @Injectable()
 export class AuthSessionFlowService {
@@ -28,9 +28,9 @@ export class AuthSessionFlowService {
     return this.configService.get<boolean>('app.isProd') ?? false;
   }
 
-  buildOAuthErrorRedirect(detail?: string): string {
+  buildOAuthErrorRedirect(detail?: string, errorCode = 'auth_failed'): string {
     const base = this.getFrontendBaseUrl();
-    let url = `${base}/streamer/login?error=auth_failed`;
+    let url = `${base}/streamer/login?error=${encodeURIComponent(errorCode)}`;
     if (!this.isProduction() && detail) {
       url += `&detail=${encodeURIComponent(detail.slice(0, 400))}`;
     }
@@ -38,17 +38,25 @@ export class AuthSessionFlowService {
   }
 
   async establishSessionAfterOAuth(
-    streamer: Streamer,
+    streamer: StreamerWithSessionActor,
     ctx: { ip: string; userAgent: string },
-  ): Promise<{ accessToken: string; refreshToken: string; atMaxAgeSec: number; rtMaxAgeSec: number }> {
+  ): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    atMaxAgeSec: number;
+    rtMaxAgeSec: number;
+    streamer: ReturnType<StreamerJwtAuthService['login']>['streamer'];
+  }> {
     const sessionId = randomUUID();
-    const loginResult = await this.streamerJwt.login(streamer, sessionId);
-    await this.sessionService.createSession(sessionId, streamer.id, ctx.ip, ctx.userAgent);
+    const loginResult = this.streamerJwt.login(streamer, sessionId);
+    const ownerKey = this.streamerJwt.sessionOwnerKeyForStreamer(streamer);
+    await this.sessionService.createSession(sessionId, ownerKey, ctx.ip, ctx.userAgent);
     return {
       accessToken: loginResult.access_token,
       refreshToken: loginResult.refresh_token,
       atMaxAgeSec: this.streamerJwt.getAtMaxAgeSec(),
       rtMaxAgeSec: this.streamerJwt.getRtMaxAgeSec(),
+      streamer: loginResult.streamer,
     };
   }
 
@@ -76,32 +84,45 @@ export class AuthSessionFlowService {
 
   async logoutAndClearCookie(req: Request, res: Response): Promise<void> {
     try {
-      // Пробуем получить jti из RT (основной источник при logout), fallback — AT
       const rtToken = req.cookies?.[STREAMER_REFRESH_COOKIE];
       const atToken = req.cookies?.[STREAMER_SESSION_COOKIE];
       const token = rtToken || atToken;
       if (token) {
         const claims = this.streamerJwt.decodeSessionClaims(token);
         if (claims) {
-          await this.sessionService.terminateSession(claims.jti, claims.sub);
+          const ownerKey =
+            claims.actorRole === 'ASSISTANT' && claims.actorTwitchId
+              ? `assistant:${claims.sub}:${claims.actorTwitchId}`
+              : claims.sub;
+          await this.sessionService.terminateSession(claims.jti, ownerKey);
         }
       }
     } catch {
       // игнорируем, cookie всё равно очистим
     }
-    res.clearCookie(STREAMER_SESSION_COOKIE, { path: '/' });
-    res.clearCookie(STREAMER_REFRESH_COOKIE, { path: '/auth/refresh' });
+    const isProduction = this.isProduction();
+    const baseCookieOpts = {
+      httpOnly: true,
+      secure: isProduction,
+      sameSite: (isProduction ? 'strict' : 'lax') as 'strict' | 'lax',
+    };
+    res.clearCookie(STREAMER_SESSION_COOKIE, { ...baseCookieOpts, path: '/' });
+    res.clearCookie(STREAMER_REFRESH_COOKIE, { ...baseCookieOpts, path: '/auth/refresh' });
+    res.clearCookie(STREAMER_REFRESH_COOKIE, { ...baseCookieOpts, path: '/' });
   }
 
-  async rotateSession(req: Request, streamer: Streamer): Promise<{
-    streamer: Awaited<ReturnType<StreamerJwtAuthService['login']>>['streamer'];
+  async rotateSession(
+    req: Request,
+    streamer: StreamerWithSessionActor,
+  ): Promise<{
+    streamer: ReturnType<StreamerJwtAuthService['login']>['streamer'];
     accessToken: string;
     refreshToken: string;
     atMaxAgeSec: number;
     rtMaxAgeSec: number;
   }> {
-    // Старый jti берём из RT cookie
-    const oldToken = req.cookies?.[STREAMER_REFRESH_COOKIE] ?? req.cookies?.[STREAMER_SESSION_COOKIE];
+    const oldToken =
+      req.cookies?.[STREAMER_REFRESH_COOKIE] ?? req.cookies?.[STREAMER_SESSION_COOKIE];
     const oldClaims = this.streamerJwt.decodeSessionClaims(oldToken);
     const oldSessionId = oldClaims?.jti;
 
@@ -109,11 +130,16 @@ export class AuthSessionFlowService {
     const ip = getClientIp(req);
     const userAgent = req.headers['user-agent'] || 'Unknown';
 
-    const loginResult = await this.streamerJwt.login(streamer, newSessionId);
-    await this.sessionService.createSession(newSessionId, streamer.id, ip, userAgent);
+    const loginResult = this.streamerJwt.login(streamer, newSessionId);
+    const newOwnerKey = this.streamerJwt.sessionOwnerKeyForStreamer(streamer);
+    await this.sessionService.createSession(newSessionId, newOwnerKey, ip, userAgent);
 
     if (oldSessionId && oldSessionId !== newSessionId) {
-      await this.sessionService.terminateSession(oldSessionId, streamer.id);
+      const oldOwnerKey =
+        oldClaims?.actorRole === 'ASSISTANT' && oldClaims?.actorTwitchId
+          ? `assistant:${oldClaims.sub}:${oldClaims.actorTwitchId}`
+          : oldClaims?.sub || newOwnerKey;
+      await this.sessionService.terminateSession(oldSessionId, oldOwnerKey);
     }
 
     return {

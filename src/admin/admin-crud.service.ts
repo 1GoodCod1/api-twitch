@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 /** Minimal Prisma delegate interface for generic CRUD in admin */
@@ -11,9 +16,7 @@ type PrismaModelDelegate = {
   count: (args: object) => Promise<number>;
 };
 
-function isPrismaRecordNotFoundError(
-  error: unknown,
-): error is { code: string } {
+function isPrismaRecordNotFoundError(error: unknown): error is { code: string } {
   return (
     typeof error === 'object' &&
     error !== null &&
@@ -64,24 +67,93 @@ export class AdminCrudService {
     aiAnalysis: 'aIAnalysis',
   };
 
-  private readonly blockedWriteFields: Record<string, readonly string[]> = {
-    streamers: ['accessToken', 'refreshToken', 'role', 'tokenExpiresAt', 'userId'],
-    users: ['passwordHash', 'role'],
+  /** Секреты, которые никогда не уходят из API (токены Twitch и т. п.). */
+  private readonly readOmit: Record<string, Record<string, true>> = {
+    streamers: { accessToken: true, refreshToken: true },
+    users: { accessToken: true, refreshToken: true, steamTradeUrl: true },
   };
+
+  /**
+   * Что можно менять через общий API — только эти поля и только этих типов.
+   * Роль, отключение стримера, статусы победителей и участников — через отдельные действия
+   * админки (с подтверждением и журналом) или не меняются вовсе.
+   */
+  private readonly writableFields: Record<
+    string,
+    Record<string, 'bool' | 'text' | 'textOrNull' | 'emailOrNull'>
+  > = {
+    streamers: {
+      email: 'emailOrNull',
+      botEnabled: 'bool',
+      botWatchtime: 'bool',
+      botStreak: 'bool',
+      botCommands: 'bool',
+    },
+    users: { email: 'emailOrNull' },
+    giveaways: { title: 'text', description: 'textOrNull' },
+  };
+
+  /** Удалять через общий API можно только это. */
+  private readonly deletableResources = new Set(['streamerNotes']);
 
   /**
    * Allowed sort fields per resource - whitelist prevents DoS via arbitrary fields
    */
   private readonly allowedSortFields: Record<string, readonly string[]> = {
     users: ['id', 'twitchUserId', 'twitchUsername', 'email', 'createdAt', 'updatedAt'],
-    streamers: ['id', 'twitchChannelName', 'twitchUsername', 'role', 'isActive', 'createdAt', 'updatedAt'],
-    giveaways: ['id', 'streamerId', 'type', 'title', 'status', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'],
+    streamers: [
+      'id',
+      'twitchChannelName',
+      'twitchUsername',
+      'role',
+      'isActive',
+      'createdAt',
+      'updatedAt',
+    ],
+    giveaways: [
+      'id',
+      'streamerId',
+      'type',
+      'title',
+      'status',
+      'startedAt',
+      'endedAt',
+      'createdAt',
+      'updatedAt',
+    ],
     giveawayRules: ['id', 'streamerId', 'giveawayId', 'createdAt', 'updatedAt'],
-    participants: ['id', 'giveawayId', 'userId', 'twitchUsername', 'entryWeight', 'isEligible', 'entryTimestamp', 'createdAt'],
-    winners: ['id', 'giveawayId', 'userId', 'streamerId', 'twitchUsername', 'status', 'wonAt', 'createdAt', 'updatedAt'],
+    participants: [
+      'id',
+      'giveawayId',
+      'userId',
+      'twitchUsername',
+      'entryWeight',
+      'isEligible',
+      'entryTimestamp',
+      'createdAt',
+    ],
+    winners: [
+      'id',
+      'giveawayId',
+      'userId',
+      'streamerId',
+      'twitchUsername',
+      'status',
+      'wonAt',
+      'createdAt',
+      'updatedAt',
+    ],
     streamerNotes: ['id', 'streamerId', 'winnerId', 'userId', 'createdAt', 'updatedAt'],
     chatMessages: ['id', 'userId', 'giveawayId', 'twitchUsername', 'channelId', 'timestamp'],
-    aiAnalysis: ['id', 'userId', 'winnerId', 'trustScore', 'recommendation', 'createdAt', 'updatedAt'],
+    aiAnalysis: [
+      'id',
+      'userId',
+      'winnerId',
+      'trustScore',
+      'recommendation',
+      'createdAt',
+      'updatedAt',
+    ],
   };
 
   /**
@@ -89,14 +161,50 @@ export class AdminCrudService {
    */
   private readonly allowedFilterFields: Record<string, readonly string[]> = {
     users: ['id', 'twitchUserId', 'twitchUsername', 'email', 'createdAt', 'updatedAt'],
-    streamers: ['id', 'twitchChannelName', 'twitchUsername', 'role', 'isActive', 'createdAt', 'updatedAt'],
-    giveaways: ['id', 'streamerId', 'type', 'title', 'status', 'startedAt', 'endedAt', 'createdAt', 'updatedAt'],
+    streamers: [
+      'id',
+      'twitchChannelName',
+      'twitchUsername',
+      'role',
+      'isActive',
+      'createdAt',
+      'updatedAt',
+    ],
+    giveaways: [
+      'id',
+      'streamerId',
+      'type',
+      'title',
+      'status',
+      'startedAt',
+      'endedAt',
+      'createdAt',
+      'updatedAt',
+    ],
     giveawayRules: ['id', 'streamerId', 'giveawayId', 'createdAt', 'updatedAt'],
     participants: ['id', 'giveawayId', 'userId', 'twitchUsername', 'isEligible', 'createdAt'],
-    winners: ['id', 'giveawayId', 'userId', 'streamerId', 'twitchUsername', 'status', 'wonAt', 'createdAt', 'updatedAt'],
+    winners: [
+      'id',
+      'giveawayId',
+      'userId',
+      'streamerId',
+      'twitchUsername',
+      'status',
+      'wonAt',
+      'createdAt',
+      'updatedAt',
+    ],
     streamerNotes: ['id', 'streamerId', 'winnerId', 'userId', 'createdAt', 'updatedAt'],
     chatMessages: ['id', 'userId', 'giveawayId', 'twitchUsername', 'channelId', 'timestamp'],
-    aiAnalysis: ['id', 'userId', 'winnerId', 'trustScore', 'recommendation', 'createdAt', 'updatedAt'],
+    aiAnalysis: [
+      'id',
+      'userId',
+      'winnerId',
+      'trustScore',
+      'recommendation',
+      'createdAt',
+      'updatedAt',
+    ],
   };
 
   private buildOrderBy(
@@ -124,18 +232,49 @@ export class AdminCrudService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  private sanitizeWriteData(
+  /** Оставляет только разрешённые поля и проверяет их типы. Пусто — ошибка. */
+  private validateWriteData(
     resource: string,
     data: Record<string, unknown>,
   ): Record<string, unknown> {
-    const blocked = this.blockedWriteFields[resource];
-    if (!blocked || blocked.length === 0) return data;
-    const sanitized: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(data)) {
-      if (blocked.includes(key)) continue;
-      sanitized[key] = value;
+    const rules = this.writableFields[resource];
+    if (!rules) {
+      throw new ForbiddenException(`${resource}: только просмотр`);
     }
-    return sanitized;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(data)) {
+      const rule = rules[key];
+      if (!rule) continue;
+      if (rule === 'bool') {
+        if (typeof value !== 'boolean') throw new BadRequestException(`${key}: нужно да/нет`);
+        out[key] = value;
+      } else if (rule === 'text') {
+        if (typeof value !== 'string' || !value.trim())
+          throw new BadRequestException(`${key}: пустое значение`);
+        out[key] = value.trim().slice(0, 200);
+      } else if (rule === 'textOrNull') {
+        if (value !== null && typeof value !== 'string')
+          throw new BadRequestException(`${key}: нужен текст`);
+        out[key] = typeof value === 'string' && value.trim() ? value.trim().slice(0, 2000) : null;
+      } else if (rule === 'emailOrNull') {
+        if (value === null || value === '') {
+          out[key] = null;
+        } else if (typeof value !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
+          throw new BadRequestException(`${key}: неверный email`);
+        } else {
+          out[key] = value.trim().toLowerCase().slice(0, 254);
+        }
+      }
+    }
+    if (Object.keys(out).length === 0) {
+      throw new BadRequestException('Нет полей, которые можно изменить');
+    }
+    return out;
+  }
+
+  /** Разрешено ли менять ресурс (для интерфейса). */
+  isWritable(resource: string): boolean {
+    return Boolean(this.writableFields[resource]);
   }
 
   private assertRequestBody(data: unknown): asserts data is Record<string, unknown> {
@@ -190,6 +329,7 @@ export class AdminCrudService {
         orderBy,
         skip: this.clampSkip(options.skip),
         take: this.clampTake(options.take),
+        ...this.omitFor(resource),
       }),
       model.count({ where }),
     ]);
@@ -197,11 +337,17 @@ export class AdminCrudService {
     return { data, total };
   }
 
+  private omitFor(resource: string): { omit?: Record<string, true> } {
+    const omit = this.readOmit[resource];
+    return omit ? { omit } : {};
+  }
+
   async getOne(resource: string, id: string) {
     const model = this.getModel(resource);
 
     const record = await model.findUnique({
       where: { id },
+      ...this.omitFor(resource),
     });
 
     if (!record) {
@@ -211,16 +357,10 @@ export class AdminCrudService {
     return record;
   }
 
-  async create(resource: string, data: Record<string, unknown>) {
+  async create(resource: string, data: Record<string, unknown>): Promise<never> {
     this.assertRequestBody(data);
-    const model = this.getModel(resource);
-
-    const { id, createdAt, updatedAt, ...createData } = data;
-    const safeData = this.sanitizeWriteData(resource, createData);
-
-    return model.create({
-      data: safeData,
-    });
+    this.getModel(resource);
+    throw new ForbiddenException('Создание записей через общий API отключено');
   }
 
   async update(resource: string, id: string, data: Record<string, unknown>) {
@@ -228,13 +368,13 @@ export class AdminCrudService {
     this.assertResourceId(id);
     const model = this.getModel(resource);
 
-    const { id: _id, createdAt, updatedAt, ...updateData } = data;
-    const safeData = this.sanitizeWriteData(resource, updateData);
+    const safeData = this.validateWriteData(resource, data);
 
     try {
       return await model.update({
         where: { id },
         data: safeData,
+        ...this.omitFor(resource),
       });
     } catch (error: unknown) {
       if (isPrismaRecordNotFoundError(error)) {
@@ -247,6 +387,9 @@ export class AdminCrudService {
   async delete(resource: string, id: string) {
     this.assertResourceId(id);
     const model = this.getModel(resource);
+    if (!this.deletableResources.has(resource)) {
+      throw new ForbiddenException(`${resource}: удаление через общий API запрещено`);
+    }
 
     try {
       await model.delete({
@@ -270,6 +413,7 @@ export class AdminCrudService {
           in: ids,
         },
       },
+      ...this.omitFor(resource),
     });
   }
 
@@ -295,6 +439,7 @@ export class AdminCrudService {
         orderBy,
         skip: this.clampSkip(options.skip),
         take: this.clampTake(options.take),
+        ...this.omitFor(resource),
       }),
       model.count({ where }),
     ]);
@@ -307,7 +452,10 @@ export class AdminCrudService {
     return { id };
   }
 
-  private buildWhereClause(resource: string, filters: Record<string, unknown>): Record<string, unknown> {
+  private buildWhereClause(
+    resource: string,
+    filters: Record<string, unknown>,
+  ): Record<string, unknown> {
     const where: Record<string, unknown> = {};
     const allowedFields = this.allowedFilterFields[resource] || [];
 

@@ -90,14 +90,14 @@ export class SessionService {
     currentIp: string,
     currentUserAgent: string,
     securityLevel?: SecurityLevel,
-  ): Promise<{ 
-    valid: boolean; 
-    reason?: string; 
-    session?: ActiveSession; 
+  ): Promise<{
+    valid: boolean;
+    reason?: string;
+    session?: ActiveSession;
     riskScore?: number;
   }> {
     const sessionKey = `${this.SESSION_PREFIX}${sessionId}`;
-    
+
     let sessionData: string | null;
     try {
       sessionData = await this.redisService.get(sessionKey);
@@ -138,7 +138,7 @@ export class SessionService {
     if (!validation.valid) {
       this.logger.warn(
         `Session validation failed for user ${session.userId}. ` +
-        `Risk score: ${validation.riskScore}, Reason: ${validation.reason}`,
+          `Risk score: ${validation.riskScore}, Reason: ${validation.reason}`,
       );
       return {
         valid: false,
@@ -153,7 +153,7 @@ export class SessionService {
     if (fingerprint.ip !== currentIp) {
       this.logger.log(
         `IP changed within acceptable risk for user ${session.userId}. ` +
-        `${fingerprint.ip} → ${currentIp}. Fingerprint NOT updated.`,
+          `${fingerprint.ip} → ${currentIp}. Fingerprint NOT updated.`,
       );
     }
 
@@ -212,6 +212,14 @@ export class SessionService {
   /**
    * Terminates a specific session
    */
+  /**
+   * Жива ли сессия токена (ключ есть в Redis). Сессия заводится при входе и обновлении токена
+   * и удаляется при выходе/ротации — после этого токен доступа сразу перестаёт работать.
+   */
+  async isActive(sessionId: string): Promise<boolean> {
+    return (await this.redisService.exists(`${this.SESSION_PREFIX}${sessionId}`)) === 1;
+  }
+
   async terminateSession(sessionId: string, userId: string): Promise<void> {
     try {
       await Promise.all([
@@ -238,25 +246,17 @@ export class SessionService {
         return 0;
       }
 
-      let terminatedCount = 0;
-      // Use batch operations for atomic cleanup
-      const keysToDelete: string[] = [];
-
-      for (const sessionId of sessionIds) {
-        if (sessionId !== exceptSessionId) {
-          keysToDelete.push(`${this.SESSION_PREFIX}${sessionId}`);
-          terminatedCount++;
-        }
-      }
-
-      // Delete all session keys atomically
-      if (keysToDelete.length > 0) {
-        // Use Promise.all for multiple del calls
-        await Promise.all(keysToDelete.map(key => this.redisService.del(key)));
-      }
-
-      // Clear user's session set
-      await this.redisService.del(`${this.USER_SESSIONS_PREFIX}${userId}`);
+      // Убираем из списка пользователя только завершённые сеансы: текущий (exceptSessionId)
+      // должен остаться в учёте, иначе следующее «завершить все» его не найдёт
+      const userSetKey = `${this.USER_SESSIONS_PREFIX}${userId}`;
+      const toTerminate = sessionIds.filter((sessionId) => sessionId !== exceptSessionId);
+      await Promise.all(
+        toTerminate.map(async (sessionId) => {
+          await this.redisService.del(`${this.SESSION_PREFIX}${sessionId}`);
+          await this.redisService.srem(userSetKey, sessionId);
+        }),
+      );
+      const terminatedCount = toTerminate.length;
 
       this.logger.warn(`All sessions terminated for user ${userId}. Count: ${terminatedCount}`);
       return terminatedCount;
@@ -286,7 +286,7 @@ export class SessionService {
     details: Record<string, unknown>,
   ): Promise<void> {
     const logKey = `suspicious-activity:${userId}:${Date.now()}`;
-    
+
     try {
       await this.redisService.set(
         logKey,
@@ -300,7 +300,7 @@ export class SessionService {
         error instanceof Error ? error.message : String(error),
       );
     }
-    
+
     this.logger.error(
       `Suspicious activity detected for user ${userId}: ${reason}`,
       JSON.stringify(details),

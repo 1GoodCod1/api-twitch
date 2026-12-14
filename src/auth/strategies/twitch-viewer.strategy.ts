@@ -71,7 +71,12 @@ export class TwitchViewerStrategy extends PassportStrategy(OAuth2Strategy, 'twit
         },
       });
     } catch (err: unknown) {
-      done(new UnauthorizedException(`Failed to fetch viewer profile: ${err instanceof Error ? err.message : err}`), undefined);
+      done(
+        new UnauthorizedException(
+          `Failed to fetch viewer profile: ${err instanceof Error ? err.message : err}`,
+        ),
+        undefined,
+      );
     }
   }
 
@@ -83,14 +88,10 @@ export class TwitchViewerStrategy extends PassportStrategy(OAuth2Strategy, 'twit
     profile: TwitchProfile,
   ) {
     try {
-      const rawId =
-        (profile.id?.trim() || '') ||
-        (profile._json?.id?.trim() || '');
+      const rawId = profile.id?.trim() || '' || profile._json?.id?.trim() || '';
 
       const expiresIn =
-        typeof params?.expires_in === 'number' && params.expires_in > 0
-          ? params.expires_in
-          : 86400;
+        typeof params?.expires_in === 'number' && params.expires_in > 0 ? params.expires_in : 86400;
 
       const scopeRaw = params?.scope;
       const scopeStr =

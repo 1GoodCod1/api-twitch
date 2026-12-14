@@ -1,4 +1,10 @@
-import { ExceptionFilter, Catch, ArgumentsHost, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  ExceptionFilter,
+  Catch,
+  ArgumentsHost,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 
@@ -93,12 +99,15 @@ export class OAuthExceptionFilter implements ExceptionFilter {
           (typeof p?.error === 'string' ? p.error : undefined);
         hint = msg ?? dataStr.slice(0, 200);
       } catch {
-        hint = dataStr.toLowerCase().includes('redirect') ? 'redirect_uri mismatch' : dataStr.slice(0, 200);
+        hint = dataStr.toLowerCase().includes('redirect')
+          ? 'redirect_uri mismatch'
+          : dataStr.slice(0, 200);
       }
     }
     const errorQuery = 'error=oauth_failed' + (hint ? `&hint=${encodeURIComponent(hint)}` : '');
     const fallback = isViewerOAuth
-      ? `${frontendUrl}/?viewer_error=oauth_failed` + (hint ? `&hint=${encodeURIComponent(hint)}` : '')
+      ? `${frontendUrl}/?viewer_error=oauth_failed` +
+        (hint ? `&hint=${encodeURIComponent(hint)}` : '')
       : `${frontendUrl}/streamer/login?${errorQuery}`;
     return res.redirect(fallback);
   }

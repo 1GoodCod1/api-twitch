@@ -15,7 +15,7 @@ export class StreamerInvitesService {
 
   constructor(private prisma: PrismaService) {}
 
-  async create(opts: { ttlDays?: number; createdByUserId?: string } = {}) {
+  async create(opts: { ttlDays?: number; createdByUserId?: string; note?: string | null } = {}) {
     const ttlDays = opts.ttlDays ?? DEFAULT_TTL_DAYS;
     const token = randomBytes(TOKEN_BYTES).toString('hex');
     const expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000);
@@ -24,6 +24,7 @@ export class StreamerInvitesService {
         token,
         expiresAt,
         createdByUserId: opts.createdByUserId ?? null,
+        note: opts.note?.trim() ? opts.note.trim().slice(0, 80) : null,
       },
     });
     return { id: invite.id, token, expiresAt };
@@ -96,9 +97,7 @@ export class StreamerInvitesService {
   }
 
   async list(opts: { onlyActive?: boolean } = {}) {
-    const where = opts.onlyActive
-      ? { usedAt: null, expiresAt: { gt: new Date() } }
-      : {};
+    const where = opts.onlyActive ? { usedAt: null, expiresAt: { gt: new Date() } } : {};
     return this.prisma.streamerInvite.findMany({
       where,
       orderBy: { createdAt: 'desc' },

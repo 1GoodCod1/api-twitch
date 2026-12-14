@@ -1,4 +1,5 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { maskTradeUrl, parseSteamTradeUrl } from '../common/steam-trade-url.js';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import type { User } from '@prisma/client';
@@ -10,6 +11,7 @@ import type { Response, Request } from 'express';
 import { TwitchService } from '../twitch/twitch.service.js';
 import { TwitchStreamerAuthService } from './twitch-streamer-auth.service.js';
 import { AuthSessionFlowService } from './auth-session-flow.service.js';
+import { StreamerAssistantService } from './streamer-assistant.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
@@ -32,6 +34,7 @@ export class ViewerAuthService {
     private twitchService: TwitchService,
     private twitchStreamerAuth: TwitchStreamerAuthService,
     private authSessionFlow: AuthSessionFlowService,
+    private assistantService: StreamerAssistantService,
     private redisService: RedisService,
   ) {
     const raw = configService.get<string>('VIEWER_SESSION_EXPIRES_IN') || '7d';
@@ -39,7 +42,10 @@ export class ViewerAuthService {
   }
 
   private parseDuration(value: string): number {
-    const match = value.trim().toLowerCase().match(/^(\d+)(d|h|m|s)$/);
+    const match = value
+      .trim()
+      .toLowerCase()
+      .match(/^(\d+)(d|h|m|s)$/);
     if (!match) return DEFAULT_VIEWER_SESSION_MAX_AGE_SEC;
     const n = parseInt(match[1], 10);
     const unit = match[2];
@@ -57,10 +63,14 @@ export class ViewerAuthService {
     const encryptedRt = this.cryptoService.encrypt(tokens.refresh_token);
 
     let user = await this.usersService.findByTwitchId(profile.id);
+    const scopes = tokens.scope?.trim() || undefined;
 
-    const scopes =
-      tokens.scope?.trim() ||
-      undefined;
+    await this.assistantService.syncProfileByTwitchId(
+      profile.id,
+      profile.login,
+      profile.display_name,
+      profile.profile_image_url,
+    );
 
     if (!user) {
       user = await this.usersService.create({
@@ -104,8 +114,40 @@ export class ViewerAuthService {
   }
 
   /**
-   * Affiliate/Partner или админ после viewer OAuth: выдать сессию стримера и открыть стримерский дашборд.
-   * Токены Twitch — от viewer-scopes; для полных стримерских scope пользователю нужен отдельный вход «как стример».
+   * Выдаёт сессию ассистента для закреплённого по Twitch ID пользователя (проверка строго по twitchUserId).
+   */
+  async tryEstablishAssistantSessionForViewer(
+    viewer: Pick<User, 'twitchUserId' | 'twitchUsername' | 'twitchAvatar'>,
+    ctx: { ip: string; userAgent: string },
+  ): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    atMaxAgeSec: number;
+    rtMaxAgeSec: number;
+  } | null> {
+    await this.assistantService.syncProfileByTwitchId(
+      viewer.twitchUserId,
+      viewer.twitchUsername,
+      undefined,
+      viewer.twitchAvatar,
+    );
+    const assisted = await this.assistantService.findAssistedStreamerForTwitchId(
+      viewer.twitchUserId,
+    );
+    if (!assisted) return null;
+
+    const session = await this.authSessionFlow.establishSessionAfterOAuth(assisted, ctx);
+    return {
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      atMaxAgeSec: session.atMaxAgeSec,
+      rtMaxAgeSec: session.rtMaxAgeSec,
+    };
+  }
+
+  /**
+   * Affiliate/Partner, админ ИЛИ закреплённый по Twitch ID ассистент после viewer OAuth:
+   * выдать сессию дашборда и открыть /streamer/dashboard.
    */
   async tryPromoteToStreamerSessionIfEligible(
     viewer: User,
@@ -116,7 +158,9 @@ export class ViewerAuthService {
     atMaxAgeSec: number;
     rtMaxAgeSec: number;
   } | null> {
-    if (!viewer.accessToken?.trim() || !viewer.refreshToken?.trim()) return null;
+    if (!viewer.accessToken?.trim() || !viewer.refreshToken?.trim()) {
+      return this.tryEstablishAssistantSessionForViewer(viewer, ctx);
+    }
 
     let accessPlain: string;
     let refreshPlain: string;
@@ -124,14 +168,13 @@ export class ViewerAuthService {
       accessPlain = this.cryptoService.decrypt(viewer.accessToken);
       refreshPlain = this.cryptoService.decrypt(viewer.refreshToken);
     } catch {
-      return null;
+      return this.tryEstablishAssistantSessionForViewer(viewer, ctx);
     }
 
     const isAdmin = this.isAdminTwitchId(viewer.twitchUserId);
     let broadcasterType: 'affiliate' | 'partner' | undefined;
     if (!isAdmin) {
       let bt = await this.twitchService.getBroadcasterTypeByHelixUserId(viewer.twitchUserId);
-      /** `null` = app token/сеть/ошибка — не смешиваем со «зритель»; пробуем тот же Helix под OAuth-токеном входа. */
       if (bt === null) {
         const cur = await this.twitchService.getCurrentUser(accessPlain);
         if (cur?.id === viewer.twitchUserId.trim()) {
@@ -149,7 +192,11 @@ export class ViewerAuthService {
           viewer.twitchUserId.trim(),
         );
       }
-      if (!allowPromote) return null;
+
+      // Если сам не стример — проверяем, не закреплён ли его Twitch ID как ассистент у стримера!
+      if (!allowPromote) {
+        return this.tryEstablishAssistantSessionForViewer(viewer, ctx);
+      }
 
       broadcasterType = helixOk && bt === 'partner' ? 'partner' : 'affiliate';
     }
@@ -181,7 +228,7 @@ export class ViewerAuthService {
         rtMaxAgeSec: session.rtMaxAgeSec,
       };
     } catch {
-      return null;
+      return this.tryEstablishAssistantSessionForViewer(viewer, ctx);
     }
   }
 
@@ -225,15 +272,41 @@ export class ViewerAuthService {
     return req.cookies?.[VIEWER_SESSION_COOKIE];
   }
 
+  /** Ссылка на обмен Steam в профиле зрителя: null — удалить */
+  /** Ответ — только маска: полную ссылку на экран не выводим (могут увидеть на стриме) */
+  async setSteamTradeUrl(userId: string, raw: unknown): Promise<{ steamTrade: string | null }> {
+    if (raw === null || raw === '') {
+      await this.usersService.update(userId, { steamTradeUrl: null, steamTradeUrlAt: null });
+      return { steamTrade: null };
+    }
+    const parsed = parseSteamTradeUrl(raw);
+    if (!parsed) throw new BadRequestException('Это не ссылка на обмен Steam');
+    await this.usersService.update(userId, {
+      steamTradeUrl: parsed.url,
+      steamTradeUrlAt: new Date(),
+    });
+    return { steamTrade: maskTradeUrl(parsed.url) };
+  }
+
   async getViewerProfile(userId: string) {
     const user = await this.usersService.findById(userId);
     if (!user) throw new UnauthorizedException();
+    const assisted = await this.assistantService.findAssistedStreamerForTwitchId(user.twitchUserId);
     return {
       id: user.id,
       twitchUserId: user.twitchUserId,
       twitchUsername: user.twitchUsername,
       twitchAvatar: user.twitchAvatar,
       email: user.email,
+      steamTrade: maskTradeUrl(user.steamTradeUrl),
+      assistedChannel: assisted
+        ? {
+            streamerId: assisted.id,
+            twitchChannelName: assisted.twitchChannelName,
+            twitchUsername: assisted.twitchUsername,
+            twitchAvatar: assisted.twitchAvatar,
+          }
+        : null,
     };
   }
 }

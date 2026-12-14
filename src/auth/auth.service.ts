@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import type { Streamer } from '@prisma/client';
 import { TwitchStreamerAuthService } from './twitch-streamer-auth.service.js';
 import { StreamerJwtAuthService } from './streamer-jwt-auth.service.js';
 import { StreamerProfileAuthService } from './streamer-profile-auth.service.js';
 import type { TwitchOAuthTokens, TwitchProfile } from './types/twitch-oauth.types.js';
+import type { StreamerWithSessionActor } from './types/streamer-access-jwt.types.js';
 
 export type { TwitchProfile, TwitchOAuthTokens } from './types/twitch-oauth.types.js';
 
@@ -21,8 +21,9 @@ export class AuthService {
   validateTwitchStreamer(
     profile: TwitchProfile,
     tokens: TwitchOAuthTokens,
+    preferAssistant?: boolean,
   ) {
-    return this.twitchStreamerAuth.validateTwitchStreamer(profile, tokens);
+    return this.twitchStreamerAuth.validateTwitchStreamer(profile, tokens, preferAssistant);
   }
 
   decryptAccessToken(encrypted: string | null | undefined) {
@@ -33,11 +34,15 @@ export class AuthService {
     return this.streamerProfile.decryptRefreshToken(encrypted);
   }
 
-  login(streamer: Streamer, sessionId?: string) {
+  login(streamer: StreamerWithSessionActor, sessionId?: string) {
     return this.streamerJwt.login(streamer, sessionId);
   }
 
-  validateJwtPayload(payload: { sub: string }) {
+  validateJwtPayload(payload: {
+    sub: string;
+    actorRole?: 'OWNER' | 'ASSISTANT';
+    actorTwitchId?: string;
+  }) {
     return this.streamerJwt.validateJwtPayload(payload);
   }
 
@@ -45,7 +50,7 @@ export class AuthService {
     return this.streamerJwt.decodeSessionClaims(token);
   }
 
-  getProfileForClient(streamer: Streamer) {
+  getProfileForClient(streamer: StreamerWithSessionActor) {
     return this.streamerProfile.getProfileForClient(streamer);
   }
 }

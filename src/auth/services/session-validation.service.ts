@@ -3,9 +3,9 @@ import { SessionFingerprint } from './session.service.js';
 import UAParser from 'ua-parser-js';
 
 export enum SecurityLevel {
-  STRICT = 'strict',       // Exact IP + UA match
-  MODERATE = 'moderate',   // Same subnet /24 + UA
-  RELAXED = 'relaxed',     // User-Agent only
+  STRICT = 'strict', // Exact IP + UA match
+  MODERATE = 'moderate', // Same subnet /24 + UA
+  RELAXED = 'relaxed', // User-Agent only
 }
 
 export interface IpValidationDetails {
@@ -55,12 +55,8 @@ export class SessionValidationService {
     }
 
     // IP validation based on security level
-    const ipValidation = this.validateIp(
-      stored.ip,
-      currentIp,
-      securityLevel,
-    );
-    
+    const ipValidation = this.validateIp(stored.ip, currentIp, securityLevel);
+
     riskScore += ipValidation.riskScore;
     if (ipValidation.details) {
       details.ipValidation = ipValidation.details;
@@ -72,7 +68,7 @@ export class SessionValidationService {
     if (!valid) {
       this.logger.warn(
         `Session validation failed. Risk score: ${riskScore}, ` +
-        `Level: ${securityLevel}, Details: ${JSON.stringify(details)}`,
+          `Level: ${securityLevel}, Details: ${JSON.stringify(details)}`,
       );
     }
 
@@ -120,7 +116,7 @@ export class SessionValidationService {
     switch (level) {
       case SecurityLevel.STRICT:
         return {
-          riskScore: 50, 
+          riskScore: 50,
           details: { ...details, reason: 'Exact IP mismatch (strict mode)' },
         };
 
@@ -139,7 +135,7 @@ export class SessionValidationService {
 
       case SecurityLevel.RELAXED:
         return {
-          riskScore: 5, 
+          riskScore: 5,
           details: { ...details, reason: 'IP changed (relaxed mode - allowed)' },
         };
 
@@ -153,13 +149,13 @@ export class SessionValidationService {
    */
   private isValidIp(ip: string): boolean {
     if (!ip || typeof ip !== 'string') return false;
-    
+
     // IPv4 validation
     if (this.isValidIpv4(ip)) return true;
-    
+
     // IPv6 validation
     if (this.isValidIpv6(ip)) return true;
-    
+
     return false;
   }
 
@@ -169,9 +165,9 @@ export class SessionValidationService {
   private isValidIpv4(ip: string): boolean {
     const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
     if (!ipv4Regex.test(ip)) return false;
-    
+
     const parts = ip.split('.');
-    return parts.every(part => {
+    return parts.every((part) => {
       const num = parseInt(part, 10);
       return num >= 0 && num <= 255;
     });
@@ -198,9 +194,7 @@ export class SessionValidationService {
 
         // Compare first 3 octets (/24)
         return (
-          ip1Parts[0] === ip2Parts[0] &&
-          ip1Parts[1] === ip2Parts[1] &&
-          ip1Parts[2] === ip2Parts[2]
+          ip1Parts[0] === ip2Parts[0] && ip1Parts[1] === ip2Parts[1] && ip1Parts[2] === ip2Parts[2]
         );
       }
 
@@ -256,11 +250,7 @@ export class SessionValidationService {
         const afterGroups = after ? after.split(':') : [];
         const missingGroups = 8 - beforeGroups.length - afterGroups.length;
         const zeros = Array(missingGroups).fill('0000');
-        return [
-          ...beforeGroups,
-          ...zeros,
-          ...afterGroups,
-        ].join(':');
+        return [...beforeGroups, ...zeros, ...afterGroups].join(':');
       }
 
       return ip;
@@ -293,10 +283,10 @@ export class SessionValidationService {
     const currentParts = this.parseUserAgent(currentUa);
 
     // Check browser and OS (ignore patch version differences)
-    const browserMatch = 
+    const browserMatch =
       storedParts.browser === currentParts.browser &&
       storedParts.majorVersion === currentParts.majorVersion;
-    
+
     const osMatch = storedParts.os === currentParts.os;
 
     if (browserMatch && osMatch) {
@@ -326,7 +316,7 @@ export class SessionValidationService {
   } {
     try {
       const result = this.uaParser.setUA(ua).getResult();
-      
+
       return {
         browser: result.browser.name || 'Unknown',
         majorVersion: result.browser.major || '0',

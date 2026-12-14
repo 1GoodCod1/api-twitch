@@ -8,7 +8,6 @@ import {
 import type { Request } from 'express';
 import { StreamerJwtAuthService } from '../streamer-jwt-auth.service.js';
 import { SessionService } from '../services/session.service.js';
-import { StreamersService } from '../../streamers/streamers.service.js';
 import { STREAMER_REFRESH_COOKIE } from '../constants.js';
 
 @Injectable()
@@ -18,7 +17,6 @@ export class RefreshTokenGuard implements CanActivate {
   constructor(
     private streamerJwt: StreamerJwtAuthService,
     private sessionService: SessionService,
-    private streamersService: StreamersService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -44,16 +42,18 @@ export class RefreshTokenGuard implements CanActivate {
     );
 
     if (!sessionResult.valid) {
-      this.logger.warn(`Refresh token session invalid: jti=${payload.jti}, reason=${sessionResult.reason}`);
+      this.logger.warn(
+        `Refresh token session invalid: jti=${payload.jti}, reason=${sessionResult.reason}`,
+      );
       throw new UnauthorizedException('Session not found or expired');
     }
 
-    const streamer = await this.streamersService.findById(payload.sub);
-    if (!streamer) {
-      throw new UnauthorizedException();
-    }
-
-    await this.streamerJwt.assertEligibleForStreamerSession(streamer);
+    // Проверяем живой статус как для владельца, так и для закреплённого ассистента (по неизменяемому Twitch ID)
+    const streamer = await this.streamerJwt.validateJwtPayload({
+      sub: payload.sub,
+      actorRole: payload.actorRole,
+      actorTwitchId: payload.actorTwitchId,
+    });
 
     req.user = streamer;
     return true;

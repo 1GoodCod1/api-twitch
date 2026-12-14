@@ -1,10 +1,12 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { StreamerRole, type Streamer } from '@prisma/client';
+import { StreamerRole } from '@prisma/client';
 import { StreamersService } from '../streamers/streamers.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
+import { StreamerAssistantService } from './streamer-assistant.service.js';
 import type { TwitchOAuthTokens, TwitchProfile } from './types/twitch-oauth.types.js';
+import type { StreamerWithSessionActor } from './types/streamer-access-jwt.types.js';
 import { isStreamerAffiliateBypassLogin } from './utils/streamer-affiliate-bypass.util.js';
 
 @Injectable()
@@ -14,6 +16,7 @@ export class TwitchStreamerAuthService {
     private streamersService: StreamersService,
     private twitchService: TwitchService,
     private cryptoService: CryptoService,
+    private assistantService: StreamerAssistantService,
   ) {}
 
   private isAdminTwitchId(twitchChannelId: string): boolean {
@@ -28,7 +31,8 @@ export class TwitchStreamerAuthService {
   async validateTwitchStreamer(
     profile: TwitchProfile,
     tokens: TwitchOAuthTokens,
-  ): Promise<Streamer> {
+    preferAssistant = false,
+  ): Promise<StreamerWithSessionActor> {
     const twitchUserId =
       typeof profile.id === 'string'
         ? profile.id.trim()
@@ -38,6 +42,23 @@ export class TwitchStreamerAuthService {
     if (!twitchUserId) {
       throw new UnauthorizedException(
         'Twitch user id is missing after OAuth — cannot load streamer profile',
+      );
+    }
+
+    await this.assistantService.syncProfileByTwitchId(
+      twitchUserId,
+      profile.login,
+      profile.display_name,
+      profile.profile_image_url,
+    );
+
+    if (preferAssistant) {
+      const assisted = await this.assistantService.findAssistedStreamerForTwitchId(twitchUserId);
+      if (assisted) {
+        return assisted;
+      }
+      throw new UnauthorizedException(
+        `Ваш Twitch ID (${twitchUserId}, @${profile.login}) ещё не закреплён ассистентом ни у одного стримера.`,
       );
     }
 
@@ -54,27 +75,28 @@ export class TwitchStreamerAuthService {
     const helixEligible =
       profile.broadcaster_type === 'affiliate' || profile.broadcaster_type === 'partner';
     let activityEligible = false;
-    if (
-      !this.isAdminTwitchId(twitchUserId) &&
-      !helixEligible &&
-      !bypassAffiliate
-    ) {
+    if (!this.isAdminTwitchId(twitchUserId) && !helixEligible && !bypassAffiliate) {
       activityEligible =
         await this.twitchService.isNonAffiliateAllowedByBroadcastActivity(twitchUserId);
     }
     const isEligibleBroadcaster = helixEligible || bypassAffiliate || activityEligible;
 
-    /**
-     * Проверяем каждый логин, не только первую регистрацию иначе зритель в Streamer-базе сохранит доступ навсегда.
-     */
+    // Если сам пользователь не проходит как стример, проверяем — не закреплён ли его Twitch ID как ассистент канала!
     if (!this.isAdminTwitchId(twitchUserId) && !isEligibleBroadcaster) {
+      const assisted = await this.assistantService.findAssistedStreamerForTwitchId(twitchUserId);
+      if (assisted) {
+        return assisted;
+      }
       throw new UnauthorizedException(
-        'Вход как стример: Twitch Affiliate/Partner, админ (ADMIN_TWITCH_IDS), исключённые логины, либо эфир/VOD/клип свежие (STREAMER_NON_AFFILIATE_BROADCAST_LOOKBACK_DAYS). Иначе — вход зрителя.',
+        'Вход в панель доступен стримерам (Affiliate/Partner) или закреплённому по Twitch ID ассистенту канала.',
       );
     }
 
     if (!streamer) {
-      const channelInfo = await this.twitchService.getChannelInfo(twitchUserId, tokens.access_token);
+      const channelInfo = await this.twitchService.getChannelInfo(
+        twitchUserId,
+        tokens.access_token,
+      );
 
       streamer = await this.streamersService.create({
         twitchChannelId: channelInfo?.id || twitchUserId,
