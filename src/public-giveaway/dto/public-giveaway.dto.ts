@@ -66,4 +66,8 @@ export class DrawPublicGiveawayDto extends OwnerActionDto {
   @Min(1)
   @Max(PUBG_MAX_WINNERS)
   count?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  reroll?: boolean;
 }

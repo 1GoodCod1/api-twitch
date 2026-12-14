@@ -1,6 +1,10 @@
 import * as crypto from 'crypto';
 
-export const FAIRNESS_ALGORITHM = 'HMAC-SHA256-52BIT-V1' as const;
+export const FAIRNESS_ALGORITHM_V1 = 'HMAC-SHA256-52BIT-V1' as const;
+export const FAIRNESS_ALGORITHM_V2 = 'DRAND-HMAC-SHA256-V2' as const;
+export const FAIRNESS_ALGORITHM = FAIRNESS_ALGORITHM_V2;
+
+export const TWO_POW_52 = 2 ** 52; // 4503599627370496 — точное целое IEEE-754
 
 export interface PoolCandidateInput {
   userId?: string;
@@ -42,12 +46,20 @@ export interface ProvablyFairRollComputation {
   winningTicket: number;
 }
 
+export interface ProvablyFairRollComputationV2 extends ProvablyFairRollComputation {
+  continuationIndex: number;
+  chunkIndex: number;
+}
+
 export function sha256Hex(input: string): string {
   return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
 }
 
 export function hmacSha256Hex(key: string, message: string): string {
-  return crypto.createHmac('sha256', Buffer.from(key, 'utf8')).update(message, 'utf8').digest('hex');
+  return crypto
+    .createHmac('sha256', Buffer.from(key, 'utf8'))
+    .update(message, 'utf8')
+    .digest('hex');
 }
 
 export function generateServerSeedPair(): { serverSeed: string; serverSeedHash: string } {
@@ -125,9 +137,7 @@ export function buildCanonicalPoolTickets(
     });
   }
 
-  const canonicalPool = entries
-    .map((e) => `${canonicalKeyOf(e)}:${e.entryWeight}`)
-    .join('|');
+  const canonicalPool = entries.map((e) => `${canonicalKeyOf(e)}:${e.entryWeight}`).join('|');
   const participantsHash = sha256Hex(canonicalPool);
 
   return {
@@ -140,12 +150,7 @@ export function buildCanonicalPoolTickets(
 }
 
 /**
- * Вычисляет победный билет по формуле:
- *   payload = "${giveawayId}:${participantsHash}:${rollIndex}"
- *   hmacHex = HMAC-SHA256(serverSeed, payload)
- *   sliceHex = hmacHex.slice(0, 13)  // 52 бита (безопасное целое IEEE-754 без потери точности)
- *   rollInt = parseInt(sliceHex, 16)
- *   winningTicket = (rollInt % totalTickets) + 1
+ * Legacy V1 формула (сохранена только для обратной совместимости и проверки старых розыгрышей).
  */
 export function computeProvablyFairRoll(
   serverSeed: string,
@@ -173,6 +178,57 @@ export function computeProvablyFairRoll(
   };
 }
 
+/**
+ * Алгоритм DRAND-HMAC-SHA256-V2 с честным rejection sampling (без modulo bias):
+ *   payload = "${giveawayId}:${participantsHash}:${rollIndex}:${drandRound}:${drandRandomness}"
+ *   hmacHex = HMAC-SHA256(serverSeed, payload)
+ *   Из каждого 64-символьного hex-дайджеста берём до 4 подряд 52-битных кусков (13 hex).
+ *   limit = floor(2^52 / totalTickets) * totalTickets
+ *   Первый кусок x < limit -> ticket = (x % totalTickets) + 1.
+ *   Если все 4 куска >= limit, продолжаем с HMAC-SHA256(serverSeed, payload + ":" + n), n = 1, 2, ...
+ */
+export function computeProvablyFairRollV2(params: {
+  serverSeed: string;
+  giveawayId: string;
+  participantsHash: string;
+  rollIndex: number;
+  drandRound: number;
+  drandRandomness: string;
+  totalTickets: number;
+}): ProvablyFairRollComputationV2 {
+  const { serverSeed, giveawayId, participantsHash, drandRound, drandRandomness, totalTickets } =
+    params;
+  if (!Number.isInteger(totalTickets) || totalTickets < 1 || totalTickets > TWO_POW_52) {
+    throw new Error('totalTickets must be an integer in [1, 2^52]');
+  }
+  const safeRollIndex = Math.max(1, Math.floor(params.rollIndex));
+  const payload = `${giveawayId}:${participantsHash}:${safeRollIndex}:${drandRound}:${drandRandomness}`;
+  const baseHmacHex = hmacSha256Hex(serverSeed, payload);
+  const limit = Math.floor(TWO_POW_52 / totalTickets) * totalTickets;
+
+  for (let n = 0; n < 10_000; n++) {
+    const digestHex = n === 0 ? baseHmacHex : hmacSha256Hex(serverSeed, `${payload}:${n}`);
+    for (let chunkIndex = 0; chunkIndex < 4; chunkIndex++) {
+      const start = chunkIndex * 13;
+      const sliceHex = digestHex.slice(start, start + 13);
+      const x = Number.parseInt(sliceHex, 16);
+      if (x < limit) {
+        return {
+          payload,
+          hmacHex: baseHmacHex,
+          sliceHex,
+          rollDecimal: String(x),
+          winningTicket: (x % totalTickets) + 1,
+          continuationIndex: n,
+          chunkIndex,
+        };
+      }
+    }
+  }
+
+  throw new Error('Rejection sampling exceeded maximum iterations');
+}
+
 /** Бинарный поиск владельца билета за O(log N). */
 export function findTicketOwner(
   entries: readonly TicketedPoolEntry[],
@@ -193,4 +249,3 @@ export function findTicketOwner(
   }
   return null;
 }
-

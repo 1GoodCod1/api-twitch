@@ -25,7 +25,10 @@ const BATCH_MAX = 50;
 
 function resolveWsCorsOrigin(): string | string[] | boolean {
   const raw = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || '').trim();
-  const origins = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const origins = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   if (origins.length > 0) return origins.length === 1 ? origins[0] : origins;
   return process.env.NODE_ENV === 'production' ? false : 'http://localhost:3001';
 }
@@ -184,7 +187,9 @@ export class PublicGiveawayGateway
     if (participants.length === 1) {
       this.server.to(room).emit('participant-joined', participants[0]);
     } else {
-      this.server.to(room).emit('participants-joined-batch', { participants, count: participants.length });
+      this.server
+        .to(room)
+        .emit('participants-joined-batch', { participants, count: participants.length });
     }
     this.prom.incWsEmitted();
     const count = this.latestCount.get(id);

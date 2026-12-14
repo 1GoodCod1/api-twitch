@@ -1,9 +1,11 @@
+import { LockBusyError, withRedisLock, type LockRedisClient } from '../common/redis-lock.js';
 import {
   Injectable,
   Logger,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   OnModuleDestroy,
   Optional,
 } from '@nestjs/common';
@@ -22,6 +24,7 @@ import {
   PUBG_REDIS_CHANNELS,
   PUBG_MAX_RESPONSE_LEN,
   PUBG_TTL_SEC,
+  PUBG_DRAW_SAMPLE,
   type PublicGiveawayMeta,
   type PublicGiveawayView,
   type PublicGiveawayWinner,
@@ -48,7 +51,10 @@ export class PublicGiveawayService implements OnModuleDestroy {
     this.endTimers.clear();
   }
 
-  async create(dto: CreatePublicGiveawayDto, clientIp = 'unknown'): Promise<{
+  async create(
+    dto: CreatePublicGiveawayDto,
+    clientIp = 'unknown',
+  ): Promise<{
     id: string;
     ownerToken: string;
     channelId: string;
@@ -149,7 +155,9 @@ export class PublicGiveawayService implements OnModuleDestroy {
 
     if (endsAt) this.scheduleAutoStop(id, endsAt - Date.now());
 
-    this.logger.log(`Public giveaway ${id} started for #${user.login} (keywords: ${keywords.join(', ')})`);
+    this.logger.log(
+      `Public giveaway ${id} started for #${user.login} (keywords: ${keywords.join(', ')})`,
+    );
     return {
       id,
       ownerToken,
@@ -185,10 +193,32 @@ export class PublicGiveawayService implements OnModuleDestroy {
     id: string,
     ownerToken: string,
     count?: number,
-  ): Promise<PublicGiveawayDrawState> {
+    isReroll = false,
+  ): Promise<PublicGiveawayDrawState & { sample?: string[] }> {
     const meta = await this.getMeta(id);
     this.assertOwner(meta, ownerToken);
+    // Двойной клик или две вкладки раньше давали два параллельных броска по одному пулу — два победителя
+    const client = this.redis.getClient?.() as unknown as Partial<LockRedisClient> | undefined;
+    if (client && typeof client.eval === 'function' && typeof client.set === 'function') {
+      try {
+        return await withRedisLock(client as LockRedisClient, `lock:pubg-draw:${id}`, 60, () =>
+          this.drawLocked(id, meta, count, isReroll),
+        );
+      } catch (err) {
+        if (err instanceof LockBusyError)
+          throw new ConflictException('Розыгрыш уже идёт — подождите пару секунд');
+        throw err;
+      }
+    }
+    return this.drawLocked(id, meta, count, isReroll);
+  }
 
+  private async drawLocked(
+    id: string,
+    meta: PublicGiveawayMeta,
+    count: number | undefined,
+    isReroll: boolean,
+  ): Promise<PublicGiveawayDrawState & { sample?: string[] }> {
     const n = Math.min(PUBG_MAX_WINNERS, Math.max(1, count ?? meta.winnersCount));
     let winners: PublicGiveawayWinner[] = [];
     let fairnessBlock: PublicGiveawayDrawState['fairness'] | undefined;
@@ -196,20 +226,28 @@ export class PublicGiveawayService implements OnModuleDestroy {
     if (this.fairnessService && meta.serverSeed && typeof this.redis.smembers === 'function') {
       const allMembers = await this.redis.smembers(PUBG_KEYS.names(id));
       const startedAt = new Date(meta.createdAt);
+      const joinedAt = await this.redis
+        .getClient()
+        .hgetall(PUBG_KEYS.joined(id))
+        .catch(() => ({}) as Record<string, string>);
       const parsedCandidates = allMembers.map((m) => {
         const parsed = this.parseMember(m);
+        const userId = parsed.twitchUserId || parsed.username.toLowerCase();
+        const ms = Number(joinedAt[userId]);
         return {
-          twitchUserId: parsed.twitchUserId || parsed.username.toLowerCase(),
+          twitchUserId: userId,
           twitchUsername: parsed.username,
           entryWeight: 1,
-          entryTimestamp: startedAt,
+          entryTimestamp: Number.isFinite(ms) && ms > 0 ? new Date(ms) : startedAt,
         };
       });
 
       if (parsedCandidates.length > 0) {
         await this.fairnessService.syncPublicPoolEntries(id, parsedCandidates);
       }
-      await this.fairnessService.markPublicRollsRerolled(id);
+      if (isReroll) {
+        await this.fairnessService.markPublicRollsRerolled(id, n);
+      }
 
       let currentPool = await this.fairnessService.getRemainingFrozenPool(id);
       if (currentPool.length === 0 && parsedCandidates.length > 0) {
@@ -317,7 +355,14 @@ export class PublicGiveawayService implements OnModuleDestroy {
       PUBG_REDIS_CHANNELS.ws,
       JSON.stringify({ event: 'pubg-draw-state', id, payload: drawState }),
     );
-    return drawState;
+
+    // Для анимации у владельца (Plinko): несколько ников оставшихся участников. Только в ответе владельцу,
+    // в сохранённое состояние и в сокет не попадает.
+    const sample = await this.redis
+      .srandmemberCount(PUBG_KEYS.names(id), PUBG_DRAW_SAMPLE)
+      .then((rows) => rows.map((m) => this.parseMember(m).username).filter(Boolean))
+      .catch(() => [] as string[]);
+    return { ...drawState, sample };
   }
 
   async getDrawState(id: string): Promise<PublicGiveawayDrawState | null> {
@@ -333,14 +378,17 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const raw = await this.redis.get(PUBG_KEYS.draw(id));
     if (!raw) return false;
     const state = JSON.parse(raw) as PublicGiveawayDrawState;
-    const isWinner = state.winners.some(
+    const winner = state.winners.find(
       (w) =>
         (w.twitchUserId && w.twitchUserId === event.userId) ||
         (w.username && event.username && w.username.toLowerCase() === event.username.toLowerCase()),
     );
-    if (!isWinner) return false;
+    if (!winner) return false;
 
     const t = event.timestamp ? new Date(event.timestamp) : new Date();
+    // Ответ — только то, что написано после победы: старые сообщения из очереди чата не считаем
+    if (t.getTime() < state.wonAt) return false;
+    const key = winner.twitchUserId || winner.username.toLowerCase();
     const timeStr = [t.getHours(), t.getMinutes(), t.getSeconds()]
       .map((n) => n.toString().padStart(2, '0'))
       .join(':');
@@ -348,10 +396,18 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const nextMessage = state.responseMessage ? `${state.responseMessage}\n${line}` : line;
     if (nextMessage.length > PUBG_MAX_RESPONSE_LEN) return false;
 
+    const prev = state.responses?.[key];
     const next: PublicGiveawayDrawState = {
       ...state,
       responseMessage: nextMessage,
       respondedAt: state.respondedAt ?? t.getTime(),
+      responses: {
+        ...(state.responses ?? {}),
+        [key]: {
+          message: prev ? `${prev.message}\n${line}` : line,
+          respondedAt: prev?.respondedAt ?? t.getTime(),
+        },
+      },
     };
     await this.redis.set(PUBG_KEYS.draw(id), JSON.stringify(next), PUBG_TTL_SEC);
     await this.redis.publish(
@@ -408,7 +464,10 @@ export class PublicGiveawayService implements OnModuleDestroy {
     await this.redis.srem(PUBG_KEYS.login(meta.channelLogin), id);
     const loginHasMore = (await this.redis.scard(PUBG_KEYS.login(meta.channelLogin))) > 0;
     if (!loginHasMore) {
-      await this.redis.srem(PUBG_KEYS.channels, `${meta.channelLogin}${PUBG_MEMBER_SEP}${meta.channelId}`);
+      await this.redis.srem(
+        PUBG_KEYS.channels,
+        `${meta.channelLogin}${PUBG_MEMBER_SEP}${meta.channelId}`,
+      );
     }
 
     await this.redis.publish(
@@ -431,7 +490,9 @@ export class PublicGiveawayService implements OnModuleDestroy {
     const duplicates = parseInt(rawStats?.duplicates || '0', 10);
 
     this.prom.observeGiveawayEndStats(meta.channelLogin, messages, duplicates);
-    this.logger.log(`Public giveaway ${id} ended (#${meta.channelLogin}). Stats: messages=${messages}, duplicates=${duplicates}`);
+    this.logger.log(
+      `Public giveaway ${id} ended (#${meta.channelLogin}). Stats: messages=${messages}, duplicates=${duplicates}`,
+    );
   }
 
   private scheduleAutoStop(id: string, delayMs: number): void {

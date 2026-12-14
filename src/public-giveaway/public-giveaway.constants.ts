@@ -7,6 +7,7 @@ export const PUBG_KEYS = {
   meta: (id: string) => `pubg:meta:${id}`,
   ids: (id: string) => `pubg:ids:${id}`,
   names: (id: string) => `pubg:names:${id}`,
+  joined: (id: string) => `pubg:joined:${id}`,
   login: (login: string) => `pubg:login:${login}`,
   active: 'pubg:active',
   channels: 'pubg:channels',
@@ -76,6 +77,8 @@ export interface PublicGiveawayDrawState {
   wonAt: number;
   responseMessage: string | null;
   respondedAt: number | null;
+  /** Ответ каждого победителя отдельно: ключ — twitchUserId (или ник в нижнем регистре) */
+  responses?: Record<string, { message: string; respondedAt: number }>;
   stats?: {
     messages: number;
     duplicates: number;
@@ -100,3 +103,6 @@ export interface PublicGiveawayRuntimeMeta {
   anyMessage: boolean;
   winnersCount: number;
 }
+
+/** Сколько ников участников отдать владельцу для анимации отбора (Plinko). */
+export const PUBG_DRAW_SAMPLE = 60;

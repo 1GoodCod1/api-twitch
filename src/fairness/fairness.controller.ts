@@ -12,10 +12,40 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { ViewerJwtAuthGuard } from '../auth/guards/viewer-jwt-auth.guard.js';
 import { FairnessService } from './fairness.service.js';
+import { LuckBalanceService } from './luck-balance.service.js';
 
 @Controller()
 export class FairnessController {
-  constructor(private readonly fairnessService: FairnessService) {}
+  constructor(
+    private readonly fairnessService: FairnessService,
+    private readonly luckBalance: LuckBalanceService,
+  ) {}
+
+  /**
+   * Калибровка честности: факт побед против ожидания по шансам, по каналу или по всему сайту.
+   * Объявлен до :giveawayId, чтобы «calibration» не принимался за id розыгрыша.
+   */
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Get('public/fairness/calibration')
+  async getCalibration(@Query('channel') channel?: string, @Query('days') days?: string) {
+    if (channel && (channel.length > 40 || !/^@?[a-zA-Z0-9_]+$/.test(channel.trim()))) {
+      throw new BadRequestException('Invalid channel');
+    }
+    return this.luckBalance.calibration(channel ?? null, days ? parseInt(days, 10) : 30);
+  }
+
+  /** Разбор веса участника по балансу удачи — все входные события, чтобы пересчитать в браузере */
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @Get('public/fairness/:giveawayId/luck/:twitchUserId')
+  async getLuckBreakdown(
+    @Param('giveawayId') giveawayId: string,
+    @Param('twitchUserId') twitchUserId: string,
+  ) {
+    if (giveawayId.length > 64 || twitchUserId.length > 64) {
+      throw new BadRequestException('Invalid id');
+    }
+    return this.fairnessService.getLuckBreakdown(giveawayId.trim(), twitchUserId.trim());
+  }
 
   /**
    * Личный кабинет зрителя (/viewer/dashboard): все участия зрителя + результаты роллов + Provably Fair.
@@ -28,6 +58,28 @@ export class FairnessController {
       throw new UnauthorizedException('Viewer session missing twitchUserId');
     }
     return this.fairnessService.getViewerParticipations(viewer.twitchUserId);
+  }
+
+  /** Мои билеты в розыгрыше или раздаче: сколько и почему (баланс удачи) */
+  @Get('fairness/viewer/luck/:giveawayId')
+  @UseGuards(ViewerJwtAuthGuard)
+  async getMyLuck(@Req() req: Request, @Param('giveawayId') giveawayId: string) {
+    const viewer = req.user as { twitchUserId?: string } | undefined;
+    if (!viewer?.twitchUserId)
+      throw new UnauthorizedException('Viewer session missing twitchUserId');
+    if (!giveawayId || giveawayId.length > 64) throw new BadRequestException('Invalid id');
+    return {
+      luck: await this.fairnessService.getViewerLuck(giveawayId.trim(), viewer.twitchUserId),
+    };
+  }
+
+  /**
+   * Лента последних победителей для /fairness.
+   */
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @Get('public/fairness')
+  async listRecent(@Query('channel') channel?: string, @Query('date') date?: string) {
+    return this.fairnessService.listRecentFairness({ channel, date });
   }
 
   /**
@@ -77,4 +129,3 @@ export class FairnessController {
     return this.fairnessService.getViewerParticipations(twitchUserId.trim());
   }
 }
-

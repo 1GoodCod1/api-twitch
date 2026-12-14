@@ -54,7 +54,7 @@ export class PublicGiveawayController {
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   draw(@Param('id') id: string, @Body() dto: DrawPublicGiveawayDto) {
     this.assertId(id);
-    return this.service.draw(id, dto.ownerToken, dto.count);
+    return this.service.draw(id, dto.ownerToken, dto.count, dto.reroll === true);
   }
 
   @Post(':id/stop')

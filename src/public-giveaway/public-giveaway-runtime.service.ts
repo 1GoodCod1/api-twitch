@@ -93,7 +93,11 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
     return out;
   }
 
-  setAwaitingChatWinners(giveawayId: string, channelId: string, twitchUserIds: readonly string[]): void {
+  setAwaitingChatWinners(
+    giveawayId: string,
+    channelId: string,
+    twitchUserIds: readonly string[],
+  ): void {
     const s = new Set(twitchUserIds.filter(Boolean));
     if (s.size === 0) {
       this.pendingWinnersByGiveaway.delete(giveawayId);
@@ -185,11 +189,18 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
           .catch(() => {});
       } else if (data.event === 'pubg-ended' && data.id) {
         this.unregister(data.id);
-      } else if (data.event === 'pubg-winner-selected' && data.id && data.channelId && data.twitchUserIds) {
+      } else if (
+        data.event === 'pubg-winner-selected' &&
+        data.id &&
+        data.channelId &&
+        data.twitchUserIds
+      ) {
         this.setAwaitingChatWinners(data.id, data.channelId, data.twitchUserIds);
       }
     } catch (err) {
-      this.logger.warn(`pubg:events parse error: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `pubg:events parse error: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -234,7 +245,9 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
           continue;
         }
         const meta = JSON.parse(metaRaw) as PublicGiveawayMeta;
-        const draw = JSON.parse(drawRaw) as { winners?: Array<{ twitchUserId?: string; username?: string }> };
+        const draw = JSON.parse(drawRaw) as {
+          winners?: Array<{ twitchUserId?: string; username?: string }>;
+        };
         const twitchUserIds = [
           ...(draw.winners ?? []).map((w) => w.twitchUserId).filter(Boolean),
           ...(draw.winners ?? []).map((w) => w.username?.toLowerCase()).filter(Boolean),
@@ -246,7 +259,9 @@ export class PublicGiveawayRuntimeService implements OnModuleInit, OnModuleDestr
         this.setAwaitingChatWinners(id, meta.channelId, twitchUserIds);
       }
     } catch (err) {
-      this.logger.warn(`loadAwaitingResponses failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `loadAwaitingResponses failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 }

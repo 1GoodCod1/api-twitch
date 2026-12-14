@@ -18,6 +18,11 @@ model User {
   refreshToken    String?   @db.Text
   tokenExpiresAt  DateTime?
   scopes          String?
+  /// Ссылка на обмен Steam (для раздач скинов), сохраняется в профиле зрителя
+  steamTradeUrl   String?
+  steamTradeUrlAt DateTime?
+  /// Дата создания Twitch-аккаунта (для защиты раздач от свежих твинков)
+  twitchCreatedAt DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
@@ -49,6 +54,14 @@ model Streamer {
   tokenExpiresAt    DateTime
   role              StreamerRole @default(STREAMER)
   isActive          Boolean      @default(true)
+  botEnabled        Boolean      @default(false)
+  botWatchtime      Boolean      @default(true)
+  botStreak         Boolean      @default(true)
+  botCommands       Boolean      @default(true)
+  /// Общий чёрный список: делиться своим и видеть общий
+  blocklistShare    Boolean      @default(false)
+  /// Не пускать тех, кого заблокировали N других каналов сети (0 — только показывать)
+  networkBlockMin   Int          @default(0)
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -60,9 +73,83 @@ model Streamer {
   usedInvites       StreamerInvite[] @relation("StreamerInviteUsedBy")
   blockedUsers      StreamerBlockedUser[]
   depositCases      DepositCase[]
+  sites             StreamerSite[]
+  channelViewers    ChannelViewer[]
+  assistant         StreamerAssistant?
+  airdropCrates     AirdropCrate[]
+  skinDrops         SkinDrop[]
+  airdropDrops      AirdropDrop[]
+  chatCommands      ChatCommand[]
 
   @@index([twitchChannelId])
   @@index([twitchUsername])
+}
+
+/// Свои команды стримера в чате («!дс» → ответ бота). Отвечает бот сайта, если на канале включены бот и команды.
+model ChatCommand {
+  id              String   @id @default(uuid())
+  streamerId      String
+  /// Имя без «!», в нижнем регистре
+  name            String
+  /// Текст ответа с подстановками {user} {touser} {count} {random 1-100} {channel}
+  response        String   @db.Text
+  /// Кто может вызвать: everyone | sub | vip | mod
+  access          String   @default("everyone")
+  /// Пауза на команду для всего чата, сек
+  cooldownSec     Int      @default(10)
+  /// Пауза для одного зрителя, сек
+  userCooldownSec Int      @default(0)
+  enabled         Boolean  @default(true)
+  /// Сколько раз вызвали ({count})
+  uses            Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  streamer Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@unique([streamerId, name])
+}
+
+/// Единственный закреплённый ассистент стримера (строго максимум 1 на канал, жёсткая привязка по неизменяемому Twitch User ID)
+model StreamerAssistant {
+  id               String   @id @default(uuid())
+  streamerId       String   @unique
+  twitchUserId     String
+  twitchUsername   String
+  displayName      String
+  twitchAvatar     String?
+
+  manageGiveaways  Boolean  @default(true)
+  manageDeposits   Boolean  @default(true)
+  manageBot        Boolean  @default(true)
+  manageBlocklist  Boolean  @default(true)
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  streamer         Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@index([twitchUserId])
+  @@index([twitchUsername])
+}
+
+/// Время на канале и серия эфиров зрителя. Пишет бот, карточке победителя отдаём как есть.
+model ChannelViewer {
+  streamerId        String
+  twitchUserId      String
+  watchtimeMinutes  Int      @default(0)
+  messagesCount     Int      @default(0)
+  currentStreak     Int      @default(0)
+  bestStreak        Int      @default(0)
+  /// Telegram, который зритель привязал командой !тг в чате этого канала (видит только стример)
+  telegram          String?
+  telegramAt        DateTime?
+  updatedAt         DateTime @updatedAt
+
+  streamer          Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@id([streamerId, twitchUserId])
+  @@index([streamerId, watchtimeMinutes])
 }
 
 /// Глобальный блок-лист стримера: пользователи, которым запрещено участвовать
@@ -91,6 +178,8 @@ model StreamerInvite {
   usedAt           DateTime?
   usedByStreamerId String?
   createdByUserId  String?
+  /// Пометка админа: кому выдано приглашение
+  note             String?
   createdAt        DateTime  @default(now())
 
   usedByStreamer   Streamer? @relation("StreamerInviteUsedBy", fields: [usedByStreamerId], references: [id], onDelete: SetNull)
@@ -166,7 +255,9 @@ model GiveawayRule {
   excludeVip          Boolean   @default(false)
   excludeMod          Boolean   @default(false)
   messagesMin         Int?
-  watchtimeMinMinutes Int?      // не показываем в UI (убрали из параметров)
+  watchtimeMinMinutes Int?      // Watchtime: активное время зрителя в чате канала (ChannelViewer), в минутах
+  cooldownHours       Int?      // кулдаун победителя в часах: кто выигрывал на канале за это время — не участвует
+  neverWonOnly        Boolean   @default(false) // только кто ни разу не выигрывал на этом канале
   customRules         Json?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
@@ -222,7 +313,7 @@ model Winner {
   streamer        Streamer  @relation(fields: [streamerId], references: [id], onDelete: Cascade)
   notes           StreamerNote[]
   aiAnalysis      AIAnalysis?
-  depositCase     DepositCase?
+  depositCases    DepositCase[]
 
   @@index([userId])
   @@index([streamerId])
@@ -252,7 +343,8 @@ enum DepositCurrency {
 model DepositCase {
   id          String          @id @default(uuid())
   streamerId  String
-  winnerId    String?         @unique
+  /// Победитель: на одного может быть несколько дел — по одному на каждый сайт
+  winnerId    String?
   nick        String
   site        String          @default("")
   currency    DepositCurrency @default(RUB)
@@ -267,6 +359,25 @@ model DepositCase {
   winner   Winner?  @relation(fields: [winnerId], references: [id], onDelete: SetNull)
 
   @@index([streamerId, createdAt])
+  @@index([winnerId])
+}
+
+/// Сайт стримера, где победитель открывает/депает: имя, ссылка, лого (data URL или https), участвует ли в колесе.
+model StreamerSite {
+  id         String   @id @default(uuid())
+  streamerId String
+  name       String
+  url        String   @default("")
+  logo       String   @default("") @db.Text
+  inWheel    Boolean  @default(true)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  streamer Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@unique([streamerId, name])
+  @@index([streamerId, sortOrder])
 }
 
 model StreamerNote {
@@ -330,6 +441,7 @@ enum AIRecommendation {
 enum FairnessSource {
   STREAMER
   PUBLIC_DRAW
+  SKIN_DROP
 }
 
 /// Криптографическая сессия честности розыгрыша (Provably Fair Commit-Reveal).
@@ -355,6 +467,10 @@ model FairnessSession {
   totalParticipants  Int            @default(0)
   totalTickets       Int            @default(0)
   participantsHash   String?
+  timestampToken     String?        @db.Text
+  timestampedAt      DateTime?
+  /// Баланс удачи (LUCK-BALANCE-V1): режим и параметры, зафиксированные при первой фиксации пула
+  luckBalance        Json?
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
 
@@ -372,9 +488,22 @@ model FairnessRoll {
   giveawayId         String
   rollIndex          Int
   winnerId           String?
+  algorithm          String   @default("HMAC-SHA256-52BIT-V1")
+  status             String   @default("COMPLETED")
   participantsCount  Int
   totalTickets       Int
   participantsHash   String
+  drandRound         Int?
+  drandRandomness    String?
+  drandSignature     String?  @db.Text
+  drandChainHash     String?
+  /// Коммит броска до выхода раунда drand: "giveawayId:participantsHash:rollIndex:drandRound"
+  committedAt        DateTime?
+  commitPayload      String?
+  /// Метка времени RFC 3161 на sha256(commitPayload), base64 DER
+  commitStampToken   String?  @db.Text
+  commitStampedAt    DateTime?
+  commitStampTsa     String?
   payload            String
   hmacHex            String
   sliceHex           String
@@ -387,6 +516,8 @@ model FairnessRoll {
   winnerWeight       Int      @default(1)
   outcome            String   @default("WON")
   rejectionReason    String?
+  /// Точная подпись RANDOM.ORG: { serialNumber, signature, random }. Текст, чтобы не пересобирать JSONB.
+  randomOrgProof     String?  @db.Text
   drawnAt            DateTime @default(now())
 
   session            FairnessSession @relation(fields: [giveawayId], references: [giveawayId], onDelete: Cascade)
@@ -395,6 +526,7 @@ model FairnessRoll {
   @@index([giveawayId])
   @@index([winnerId])
   @@index([winnerTwitchUserId])
+  @@index([drawnAt])
 }
 
 /// Зафиксированный билетный диапазон участника в пуле розыгрыша.
@@ -409,10 +541,175 @@ model FairnessEntry {
   entryTimestamp  DateTime @default(now())
   isEligible      Boolean  @default(true)
   rejectionReason String?
+  /// Баланс удачи: вес до баланса, множитель (тысячные), счёт удачи (тысячные) и входные события
+  baseWeight      Int?
+  luckPermille    Int?
+  luckScoreMilli  Int?
+  luckInputs      Json?
 
   session         FairnessSession @relation(fields: [giveawayId], references: [giveawayId], onDelete: Cascade)
 
   @@id([giveawayId, twitchUserId])
   @@index([twitchUserId, entryTimestamp])
   @@index([giveawayId, ticketFrom])
+}
+
+/// Кейс аирдропа стримера (3 слота). Предметы — снимок скинов из каталога CS2 с ручными шансами.
+model AirdropCrate {
+  id          String   @id @default(uuid())
+  streamerId  String
+  slot        Int
+  name        String
+  paletteId   String
+  autoChances Boolean  @default(true)
+  /// [{ uid, skinId, name, weapon, skinName, category, rarity, rarityColor, rarityLabel, image, manualChance }]
+  items       Json     @default("[]")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  streamer Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@unique([streamerId, slot])
+}
+
+/// Открытие кейса аирдропа: что выпало и с каким шансом (бросок на сервере)
+model AirdropDrop {
+  id         String   @id @default(uuid())
+  streamerId String
+  crateSlot  Int
+  crateName  String
+  crateColor String
+  item       Json
+  chancePct  Float
+  droppedAt  DateTime @default(now())
+
+  streamer Streamer @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+
+  @@index([streamerId, droppedAt])
+}
+
+/// Журнал действий в админке: кто, что, когда, было → стало.
+model AdminAuditLog {
+  id            String   @id @default(uuid())
+  actorId       String
+  actorTwitchId String
+  actorName     String
+  action        String
+  resource      String
+  resourceId    String?
+  summary       String?
+  before        Json?
+  after         Json?
+  ip            String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([resource, resourceId])
+  @@index([actorId])
+}
+
+enum SkinDropStatus {
+  OPEN
+  DRAWING
+  FINISHED
+  CANCELLED
+}
+
+/// Как победитель получает приз
+enum SkinDropDelivery {
+  STEAM_TRADE
+  SITE_LOGIN
+  TWITCH
+}
+
+/// Раздача скина по ссылке: стример выбирает скин, таймер, защиту; зрители входят через Twitch.
+model SkinDrop {
+  id                String           @id @default(uuid())
+  slug              String           @unique
+  streamerId        String
+  title             String?
+  skinId            String
+  skinName          String
+  skinImage         String
+  rarityColor       String
+  exterior          String?
+  statTrak          Boolean          @default(false)
+  /// Цена для показа, в рублях
+  price             Int?
+  copies            Int              @default(1)
+  drawnCount        Int              @default(0)
+  status            SkinDropStatus   @default(OPEN)
+  durationSec       Int
+  startedAt         DateTime         @default(now())
+  endsAt            DateTime
+  autoDraw          Boolean          @default(true)
+  delivery          SkinDropDelivery @default(STEAM_TRADE)
+  deliverySite      String?
+  /// Что зритель указывает при входе (вход всегда через Twitch)
+  needTrade         Boolean          @default(true)
+  needSiteLogin     Boolean          @default(false)
+  /// Реферальная ссылка стримера: по ней зритель регистрируется на сайте и указывает там логин
+  siteRefUrl        String?
+  minAccountAgeDays Int              @default(0)
+  minWatchMinutes   Int              @default(0)
+  minSteamLevel     Int              @default(0)
+  maxPerIp          Int              @default(3)
+  /// Баланс удачи: off | soft | standard | strict
+  luckMode          String           @default("standard")
+  /// Только кто ни разу не выигрывал на этом канале
+  neverWonOnly      Boolean          @default(false)
+  entriesCount      Int              @default(0)
+  drawnAt           DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  streamer Streamer         @relation(fields: [streamerId], references: [id], onDelete: Cascade)
+  entries  SkinDropEntry[]
+  winners  SkinDropWinner[]
+
+  @@index([streamerId, createdAt])
+  @@index([status, endsAt])
+}
+
+model SkinDropEntry {
+  dropId        String
+  twitchUserId  String
+  username      String
+  avatar        String?
+  /// Трейд-ссылка или логин на сайте — снимок на момент входа
+  deliveryValue String?
+  siteLogin     String?
+  /// Хеш IP (sha256, 16 симв.) — сам адрес не храним; для радара твинков
+  ipHash        String?
+  joinedAt      DateTime
+
+  drop SkinDrop @relation(fields: [dropId], references: [id], onDelete: Cascade)
+
+  @@id([dropId, twitchUserId])
+  @@index([dropId, joinedAt])
+  @@index([dropId, ipHash])
+  @@index([twitchUserId])
+}
+
+model SkinDropWinner {
+  id            String    @id @default(uuid())
+  dropId        String
+  copyIndex     Int
+  twitchUserId  String
+  username      String
+  avatar        String?
+  deliveryValue String?
+  siteLogin     String?
+  rollIndex     Int
+  /// WON или REROLLED
+  status        String    @default("WON")
+  drawnAt       DateTime  @default(now())
+  delivered     Boolean   @default(false)
+  deliveredAt   DateTime?
+
+  drop SkinDrop @relation(fields: [dropId], references: [id], onDelete: Cascade)
+
+  @@index([dropId, copyIndex])
+  @@index([twitchUserId])
 }

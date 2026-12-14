@@ -1,3 +1,4 @@
+import { LockBusyError, withRedisLock, type LockRedisClient } from '../common/redis-lock.js';
 import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { GiveawayRule, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -22,8 +23,8 @@ const REDIS_RANDMEMBER_MAX_RETRIES = 10;
  *  все участники не проходят правила (редкий case с очень жёсткими правилами). */
 const MAX_RULES_VERIFY_ATTEMPTS = 50;
 
-/** TTL distributed-лока на выбор победителя — защита от двойного клика / гонки запросов. */
-const SELECT_WINNER_LOCK_TTL_SEC = 3;
+/** TTL distributed-лока на выбор победителя — защита от двойного клика / гонки запросов (с запасом под ожидание drand). */
+const SELECT_WINNER_LOCK_TTL_SEC = 45;
 
 /**
  * Use-case: выбрать одного победителя по активному розыгрышу.
@@ -48,6 +49,24 @@ export class SelectWinnerUseCase {
   async run(giveawayId: string): Promise<void> {
     const lockKey = `lock:select-winner:${giveawayId}`;
     const lockClient = this.redisService.getClient?.();
+    // Замок продлевается, пока идут броски: при отсеве по правилам их бывает до 50 по 3–5 с,
+    // и 45-секундный замок истекал посреди выбора — второй клик давал лишнего победителя
+    if (lockClient && typeof (lockClient as { eval?: unknown }).eval === 'function') {
+      try {
+        await withRedisLock(
+          lockClient as unknown as LockRedisClient,
+          lockKey,
+          SELECT_WINNER_LOCK_TTL_SEC,
+          () => this.runLocked(giveawayId),
+        );
+      } catch (err) {
+        if (err instanceof LockBusyError) {
+          throw new BadRequestException('Выбор победителя уже выполняется. Подождите секунду.');
+        }
+        throw err;
+      }
+      return;
+    }
     if (lockClient?.set) {
       const acquired = await lockClient.set(lockKey, '1', 'EX', SELECT_WINNER_LOCK_TTL_SEC, 'NX');
       if (acquired !== 'OK') {
@@ -96,7 +115,16 @@ export class SelectWinnerUseCase {
     }
 
     const excludeUserIds = new Set(existingWinners.map((w) => w.userId).filter(Boolean));
-    const excludeTwitchUserIds = new Set(existingWinners.map((w) => w.twitchUserId).filter(Boolean));
+    const excludeTwitchUserIds = new Set(
+      existingWinners.map((w) => w.twitchUserId).filter(Boolean),
+    );
+    // Исключённые стримером через радар твинков (RadarService.giveawayExcludedKey)
+    const radarExcluded =
+      (await this.redisService
+        .getClient?.()
+        ?.smembers(`radar:x:${giveawayId}`)
+        .catch(() => [])) ?? [];
+    for (const uid of radarExcluded) excludeTwitchUserIds.add(uid);
 
     // Сборка контекста для sync rules check на draw-time. Decrypt access token один раз —
     // дальше rulesEngine использует Redis-кэш per-user, повторные проверки бесплатны.
@@ -105,7 +133,9 @@ export class SelectWinnerUseCase {
       try {
         accessToken = this.crypto.decrypt(giveaway.streamer.accessToken);
       } catch (err) {
-        this.logger.warn(`Failed to decrypt streamer token for giveaway ${giveawayId}: ${String(err)}`);
+        this.logger.warn(
+          `Failed to decrypt streamer token for giveaway ${giveawayId}: ${String(err)}`,
+        );
       }
     }
     const channelId = giveaway.streamer?.twitchChannelId ?? '';
@@ -353,9 +383,10 @@ export class SelectWinnerUseCase {
       }
     }
 
-    const excludeClause = excludeUserIds.size > 0
-      ? Prisma.sql`AND "userId" NOT IN (${Prisma.join([...excludeUserIds])})`
-      : Prisma.empty;
+    const excludeClause =
+      excludeUserIds.size > 0
+        ? Prisma.sql`AND "userId" NOT IN (${Prisma.join([...excludeUserIds])})`
+        : Prisma.empty;
 
     const fromEligibleSql = await this.prisma.$queryRaw<RandomParticipantRow[]>`
       SELECT "userId", "twitchUserId", "twitchUsername"
@@ -392,7 +423,8 @@ export class SelectWinnerUseCase {
       .catch(() => undefined);
 
     const setKey = `giveaway:participants:${giveawayId}`;
-    const removed = (await this.redisService.srem?.(setKey, candidate.twitchUserId).catch(() => 0)) ?? 0;
+    const removed =
+      (await this.redisService.srem?.(setKey, candidate.twitchUserId).catch(() => 0)) ?? 0;
     if (removed > 0) {
       await this.redisService
         .getClient?.()

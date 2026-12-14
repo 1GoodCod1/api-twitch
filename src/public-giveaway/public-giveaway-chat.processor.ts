@@ -6,11 +6,15 @@ import { PublicGiveawayRuntimeService } from './public-giveaway-runtime.service.
 import { PublicGiveawayService } from './public-giveaway.service.js';
 import { PublicGiveawayMetricsService, type RegSource } from './public-giveaway-metrics.service.js';
 import { PromService } from '../metrics/prom.service.js';
-import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS, PUBG_TTL_SEC } from './public-giveaway.constants.js';
+import {
+  PUBG_KEYS,
+  PUBG_MEMBER_SEP,
+  PUBG_REDIS_CHANNELS,
+  PUBG_TTL_SEC,
+} from './public-giveaway.constants.js';
 
 const PUBLISH_FLUSH_MS = 80;
 const REGISTRATION_BATCH_MAX = 100;
-const PUBLISH_BATCH_MAX = 100;
 
 interface BufferedParticipant {
   twitchUserId: string;
@@ -68,7 +72,8 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
       for (const id of this.runtime['awaitingResponseIds'] ?? []) {
         if (
           this.runtime.isWinnerAwaitingChatResponse(id, event.userId) ||
-          (event.username && this.runtime.isWinnerAwaitingChatResponse(id, event.username.toLowerCase()))
+          (event.username &&
+            this.runtime.isWinnerAwaitingChatResponse(id, event.username.toLowerCase()))
         ) {
           responseIds.add(id);
         }
@@ -78,7 +83,9 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     if (responseIds.size > 0) {
       await Promise.all(
         [...responseIds].map((id) =>
-          (this.runtime.isWinnerAwaitingChatResponse(id, event.userId) || (event.username && this.runtime.isWinnerAwaitingChatResponse(id, event.username.toLowerCase())))
+          this.runtime.isWinnerAwaitingChatResponse(id, event.userId) ||
+          (event.username &&
+            this.runtime.isWinnerAwaitingChatResponse(id, event.username.toLowerCase()))
             ? this.giveawayService.appendWinnerChatResponse(id, event)
             : undefined,
         ),
@@ -93,14 +100,16 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     if (source === 'irc' && goWorkerActive) return;
 
     this.metrics.received(source);
-    await Promise.all([...activeIds].map((id) => {
-      if (!goWorkerActive) {
-        const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
-        stats.messages++;
-        this.statsBuffer.set(id, stats);
-      }
-      return this.bufferRegistration(id, event, source);
-    }));
+    await Promise.all(
+      [...activeIds].map((id) => {
+        if (!goWorkerActive) {
+          const stats = this.statsBuffer.get(id) ?? { messages: 0, duplicates: 0 };
+          stats.messages++;
+          this.statsBuffer.set(id, stats);
+        }
+        return this.bufferRegistration(id, event, source);
+      }),
+    );
   }
 
   private async bufferRegistration(
@@ -142,26 +151,35 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
   }
 
   private async flushAll(): Promise<void> {
-    await Promise.all([...new Set([...this.regBuffer.keys(), ...this.statsBuffer.keys()])].map((id) => this.flushRegistrations(id)));
+    await Promise.all(
+      [...new Set([...this.regBuffer.keys(), ...this.statsBuffer.keys()])].map((id) =>
+        this.flushRegistrations(id),
+      ),
+    );
     await Promise.all([...this.joinBuffer.keys()].map((id) => this.flushPubSub(id)));
   }
 
   private async flushRegistrations(id: string): Promise<void> {
     const batches = this.regBuffer.get(id);
     const stats = this.statsBuffer.get(id);
-    if ((!batches || batches.length === 0) && (!stats || (stats.messages === 0 && stats.duplicates === 0))) return;
-    
+    if (
+      (!batches || batches.length === 0) &&
+      (!stats || (stats.messages === 0 && stats.duplicates === 0))
+    )
+      return;
+
     this.regBuffer.set(id, []);
     this.statsBuffer.set(id, { messages: 0, duplicates: 0 });
 
     if (stats && (stats.messages > 0 || stats.duplicates > 0)) {
-      void this.redis.getClient()
+      void this.redis
+        .getClient()
         .multi()
         .hincrby(PUBG_KEYS.stats(id), 'messages', stats.messages)
         .hincrby(PUBG_KEYS.stats(id), 'duplicates', stats.duplicates)
         .expire(PUBG_KEYS.stats(id), PUBG_TTL_SEC)
         .exec()
-        .catch(err => this.logger.warn(`Failed to update stats for ${id}: ${err}`));
+        .catch((err) => this.logger.warn(`Failed to update stats for ${id}: ${err}`));
     }
 
     if (!batches || batches.length === 0) return;
@@ -169,20 +187,24 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
     const t0 = process.hrtime.bigint();
     const args: (string | number)[] = [PUBG_TTL_SEC];
     for (const b of batches) {
-      args.push(b.userId, b.member);
+      const joinedAt = b.event.timestamp ? new Date(b.event.timestamp).getTime() : Date.now();
+      args.push(b.userId, b.member, String(joinedAt));
     }
 
     try {
-      const rawResult = await this.redis.evalScript(
+      const rawResult = (await this.redis.evalScript(
         'pubg-register-batch',
-        [PUBG_KEYS.ids(id), PUBG_KEYS.names(id)],
+        [PUBG_KEYS.ids(id), PUBG_KEYS.names(id), PUBG_KEYS.joined(id)],
         args,
-      ) as [number, number[]];
+      )) as [number, number[]];
 
       const newCount = Number(rawResult[0]);
       const addedFlags = rawResult[1];
 
-      this.prom.observeRegisterDuration(batches[0].source, Number(process.hrtime.bigint() - t0) / 1e9);
+      this.prom.observeRegisterDuration(
+        batches[0].source,
+        Number(process.hrtime.bigint() - t0) / 1e9,
+      );
 
       if (newCount > 0) {
         this.latestCount.set(id, newCount);
@@ -191,11 +213,16 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
       // Populate joinBuffer for Pub/Sub and track stats
       const validBuf = this.joinBuffer.get(id) ?? [];
       let redisDuplicates = 0;
-      
+
       for (let i = 0; i < batches.length; i++) {
         const b = batches[i];
         if (addedFlags[i] === 1) {
           validBuf.push({ twitchUserId: b.event.userId, username: b.event.username });
+          const joinedAt = b.event.timestamp ? new Date(b.event.timestamp).getTime() : Date.now();
+          void this.redis
+            .getClient()
+            .hsetnx(PUBG_KEYS.joined(id), b.userId, String(joinedAt))
+            .catch(() => undefined);
           this.metrics.registered(b.source);
         } else {
           this.prom.incDuplicate(b.source);
@@ -207,14 +234,17 @@ export class PublicGiveawayChatProcessor implements OnModuleInit, OnModuleDestro
         this.joinBuffer.set(id, validBuf);
         await this.flushPubSub(id);
       }
-      
+
       if (redisDuplicates > 0 && !this.runtime.isGoWorkerActive()) {
-        void this.redis.getClient()
+        void this.redis
+          .getClient()
           .hincrby(PUBG_KEYS.stats(id), 'duplicates', redisDuplicates)
           .catch(() => {});
       }
     } catch (err) {
-      this.logger.error(`Batch registration failed for ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.error(
+        `Batch registration failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
       for (const b of batches) {
         this.runtime.unmarkRegisteredLocally(id, b.userId);
       }
