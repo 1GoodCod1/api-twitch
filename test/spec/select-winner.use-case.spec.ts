@@ -142,9 +142,7 @@ describe('SelectWinnerUseCase', () => {
 
   it('должен перейти к пулу всех участников если eligible пуст', async () => {
     (prisma.winner.findMany as jest.Mock).mockResolvedValue([]);
-    (prisma.$queryRaw as jest.Mock)
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([pickRow]);
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([]).mockResolvedValueOnce([pickRow]);
 
     await useCase.run(giveawayId);
 

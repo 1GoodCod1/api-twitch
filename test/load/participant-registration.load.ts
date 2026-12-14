@@ -43,7 +43,7 @@ const WAIT_PARTICIPANT_MS = 30000; // макс. ожидание набора у
 const WAIT_POLL_MS = 100;
 const COUNTER_SAMPLE_MS = 25; // интервал опроса счётчика для замера "как быстро идёт счётчик"
 const COUNTER_MILESTONES = [1, 10, 50, 100]; // пороги для отчёта "время до N участников"
-const TWO_CHATS_TARGET = 150; // участников в каждом из 2 чатов (1 параметр + мульти)
+const _TWO_CHATS_TARGET = 150; // участников в каждом из 2 чатов (1 параметр + мульти)
 /** Меньше участников для этапов с вызовами Twitch API: при fake token каждый вызов даёт 401/таймаут (~5 с). */
 const PIPELINE_MULTI_TARGET = 40; // мультипараметры и 2-й чат (мульти) — меньше, чтобы не ждать 30+ с
 
@@ -103,10 +103,7 @@ async function runLoadTest() {
     messagesMin?: number;
   };
 
-  const createGiveaway = async (opts?: {
-    keyword?: string;
-    rules?: GiveawayRules;
-  }) => {
+  const createGiveaway = async (opts?: { keyword?: string; rules?: GiveawayRules }) => {
     const settings = opts?.keyword != null ? { keyword: opts.keyword } : undefined;
     const g = await giveawaysService.create(streamerId, {
       title: 'Load Test Giveaway',
@@ -182,12 +179,18 @@ async function runLoadTest() {
     const total = await participantsService.getParticipantCount(giveawayId, false);
     const eligibleDb = await participantsService.getParticipantCount(giveawayId, true);
     const eligibleRedis = await participantsService.getEligibleCountFromRedis(giveawayId);
-    console.log(`    [${label}] total (БД): ${total}, eligible (БД): ${eligibleDb}, eligible (Redis): ${eligibleRedis}`);
+    console.log(
+      `    [${label}] total (БД): ${total}, eligible (БД): ${eligibleDb}, eligible (Redis): ${eligibleRedis}`,
+    );
     if (eligibleRedis > total) {
-      console.warn(`    [${label}] предупреждение: Redis eligible (${eligibleRedis}) > total (${total})`);
+      console.warn(
+        `    [${label}] предупреждение: Redis eligible (${eligibleRedis}) > total (${total})`,
+      );
     }
     if (eligibleDb > total) {
-      console.warn(`    [${label}] предупреждение: eligible (БД) (${eligibleDb}) > total (${total})`);
+      console.warn(
+        `    [${label}] предупреждение: eligible (БД) (${eligibleDb}) > total (${total})`,
+      );
     }
     return { total, eligibleDb, eligibleRedis };
   };
@@ -288,7 +291,6 @@ async function runLoadTest() {
   ): Promise<number> => {
     const start = Date.now();
     const tasks: Promise<void>[] = [];
-    let idx = 0;
     for (let i = 0; i < count; i++) {
       const n = from + i;
       const twitchUserId = `load-tw-${n}`;
@@ -324,7 +326,7 @@ async function runLoadTest() {
     const totalRegistrations = totalParticipants * giveawayIds.length;
     const batchSize = concurrency;
     for (let i = 0; i < userData.length; i += batchSize) {
-      const batch = [];
+      const batch: Promise<void>[] = [];
       for (let j = 0; j < batchSize && i + j < userData.length; j++) {
         const { userId, twitchUserId, username } = userData[i + j];
         for (const gid of giveawayIds) {
@@ -381,7 +383,11 @@ async function runLoadTest() {
     const r10000 = await runConcurrentRegistrations([g4], TARGET_10000, CONCURRENCY);
     await participantsService.clearByGiveawayId(g4);
     await endGiveaway(g4);
-    console.log('  готово:', formatMs(r10000.elapsedMs), `(${r10000.throughput.toFixed(0)} уч/с)\n`);
+    console.log(
+      '  готово:',
+      formatMs(r10000.elapsedMs),
+      `(${r10000.throughput.toFixed(0)} уч/с)\n`,
+    );
 
     // --- Полный пайплайн (Bull → handleChatMessage → addParticipant): ключевые слова и параметры ---
     console.log('Этап 5/11: пайплайн, ключевое слово "+" ...');
@@ -390,7 +396,11 @@ async function runLoadTest() {
     await detailedVerify(g5, 'этап 5 (+)');
     await participantsService.clearByGiveawayId(g5);
     await endGiveaway(g5);
-    console.log('  готово:', formatMs(pipelineKeywordPlusMs), `(${(PIPELINE_TARGET / (pipelineKeywordPlusMs / 1000)).toFixed(0)} уч/с)\n`);
+    console.log(
+      '  готово:',
+      formatMs(pipelineKeywordPlusMs),
+      `(${(PIPELINE_TARGET / (pipelineKeywordPlusMs / 1000)).toFixed(0)} уч/с)\n`,
+    );
 
     console.log('Этап 6/11: пайплайн, ключевое слово "!join" ...');
     const g6 = await createGiveaway({ keyword: '!join' });
@@ -398,30 +408,56 @@ async function runLoadTest() {
     await detailedVerify(g6, 'этап 6 (!join)');
     await participantsService.clearByGiveawayId(g6);
     await endGiveaway(g6);
-    console.log('  готово:', formatMs(pipelineKeywordJoinMs), `(${(PIPELINE_TARGET / (pipelineKeywordJoinMs / 1000)).toFixed(0)} уч/с)\n`);
+    console.log(
+      '  готово:',
+      formatMs(pipelineKeywordJoinMs),
+      `(${(PIPELINE_TARGET / (pipelineKeywordJoinMs / 1000)).toFixed(0)} уч/с)\n`,
+    );
 
     console.log('Этап 7/11: пайплайн, 1 параметр (rules: subOnly) ...');
     const g7 = await createGiveaway({ rules: { subOnly: false } });
-    const pipelineOneRuleMs = await runPipelineBatch(g7, 'any message', PIPELINE_TARGET, 'pipe-1rule');
+    const pipelineOneRuleMs = await runPipelineBatch(
+      g7,
+      'any message',
+      PIPELINE_TARGET,
+      'pipe-1rule',
+    );
     await detailedVerify(g7, 'этап 7 (1 параметр)');
     await participantsService.clearByGiveawayId(g7);
     await endGiveaway(g7);
-    console.log('  готово:', formatMs(pipelineOneRuleMs), `(${(PIPELINE_TARGET / (pipelineOneRuleMs / 1000)).toFixed(0)} уч/с)\n`);
+    console.log(
+      '  готово:',
+      formatMs(pipelineOneRuleMs),
+      `(${(PIPELINE_TARGET / (pipelineOneRuleMs / 1000)).toFixed(0)} уч/с)\n`,
+    );
 
     console.log('Этап 8/11: пайплайн, мультипараметры (subOnly, excludeVip, messagesMin) ...');
-    console.log('  (при fake token каждый участник = 2 вызова Twitch API → 401/таймаут ~5 с; на проде с токеном и кэшем Redis быстрее)');
+    console.log(
+      '  (при fake token каждый участник = 2 вызова Twitch API → 401/таймаут ~5 с; на проде с токеном и кэшем Redis быстрее)',
+    );
     const g8 = await createGiveaway({
       rules: { subOnly: true, excludeVip: true, messagesMin: 1 },
     });
-    const pipelineMultiRuleMs = await runPipelineBatch(g8, 'hello', PIPELINE_MULTI_TARGET, 'pipe-multi');
+    const pipelineMultiRuleMs = await runPipelineBatch(
+      g8,
+      'hello',
+      PIPELINE_MULTI_TARGET,
+      'pipe-multi',
+    );
     await detailedVerify(g8, 'этап 8 (мульти)');
     await participantsService.clearByGiveawayId(g8);
     await endGiveaway(g8);
-    console.log('  готово:', formatMs(pipelineMultiRuleMs), `(${(PIPELINE_MULTI_TARGET / (pipelineMultiRuleMs / 1000)).toFixed(0)} уч/с)\n`);
+    console.log(
+      '  готово:',
+      formatMs(pipelineMultiRuleMs),
+      `(${(PIPELINE_MULTI_TARGET / (pipelineMultiRuleMs / 1000)).toFixed(0)} уч/с)\n`,
+    );
 
     // --- Скорость счётчика: как быстро регает и идёт счётчик (время до 1, 10, 50, 100 уч.) ---
     const COUNTER_TARGET = 100;
-    console.log(`Этап 9/11: скорость счётчика (опрос каждые ${COUNTER_SAMPLE_MS} мс), цель ${COUNTER_TARGET} уч. ...`);
+    console.log(
+      `Этап 9/11: скорость счётчика (опрос каждые ${COUNTER_SAMPLE_MS} мс), цель ${COUNTER_TARGET} уч. ...`,
+    );
     const g9 = await createGiveaway({ keyword: '+' });
     const { elapsedMs: counterElapsedMs, counterReachedAt } = await runPipelineWithCounterSampling(
       g9,
@@ -441,12 +477,17 @@ async function runLoadTest() {
     console.log('  готово:', formatMs(counterElapsedMs), '\n');
 
     // --- 2 чата одновременно: 1 параметр + мульти, детальная проверка по каждому ---
-    console.log(`Этап 10/11: 2 чата (1 параметр + мульти), по ${PIPELINE_MULTI_TARGET} сообщений в оба ...`);
-    console.log('  (чат с мультипараметрами тормозит из-за Twitch API при fake token; на проде — быстрее)');
-    const { giveawayId1: g10a, giveawayId2: g10b, elapsedMs: twoChatsMs } = await runTwoChatsPipeline(
-      PIPELINE_MULTI_TARGET,
-      90000,
-    ); // 90 с — чат с мульти (Twitch API) при fake token обрабатывается медленно
+    console.log(
+      `Этап 10/11: 2 чата (1 параметр + мульти), по ${PIPELINE_MULTI_TARGET} сообщений в оба ...`,
+    );
+    console.log(
+      '  (чат с мультипараметрами тормозит из-за Twitch API при fake token; на проде — быстрее)',
+    );
+    const {
+      giveawayId1: g10a,
+      giveawayId2: g10b,
+      elapsedMs: twoChatsMs,
+    } = await runTwoChatsPipeline(PIPELINE_MULTI_TARGET, 90000); // 90 с — чат с мульти (Twitch API) при fake token обрабатывается медленно
     console.log('  детальная проверка (как на проде и локально):');
     await detailedVerify(g10a, 'чат 1 (1 параметр)');
     await detailedVerify(g10b, 'чат 2 (мульти)');
@@ -454,7 +495,11 @@ async function runLoadTest() {
     await participantsService.clearByGiveawayId(g10b);
     await endGiveaway(g10a);
     await endGiveaway(g10b);
-    console.log('  готово:', formatMs(twoChatsMs), `(${(PIPELINE_MULTI_TARGET * 2 / (twoChatsMs / 1000)).toFixed(0)} регистраций/с в сумме)\n`);
+    console.log(
+      '  готово:',
+      formatMs(twoChatsMs),
+      `(${((PIPELINE_MULTI_TARGET * 2) / (twoChatsMs / 1000)).toFixed(0)} регистраций/с в сумме)\n`,
+    );
 
     // --- Повтор детальной проверки на прямом addParticipant (локально) ---
     console.log('Этап 11/11: детальная проверка после прямого addParticipant (1 розыгрыш) ...');
@@ -476,12 +521,22 @@ async function runLoadTest() {
     console.log('─'.repeat(60));
     console.log(`  Прямой addParticipant: 500 (1 розыгрыш):     ${formatMs(t500_1_ms)}`);
     console.log(`  Прямой addParticipant: 500 (2 розыгрыша):    ${formatMs(t500_2_ms)}`);
-    console.log(`  Пропускная способность 1500/10000:           ${r1500.throughput.toFixed(0)} / ${r10000.throughput.toFixed(0)} уч/с`);
+    console.log(
+      `  Пропускная способность 1500/10000:           ${r1500.throughput.toFixed(0)} / ${r10000.throughput.toFixed(0)} уч/с`,
+    );
     console.log('  --- Пайплайн Bull → addParticipant ---');
-    console.log(`  Ключевое слово "+":    ${formatMs(pipelineKeywordPlusMs)} (${(PIPELINE_TARGET / (pipelineKeywordPlusMs / 1000)).toFixed(0)} уч/с)`);
-    console.log(`  Ключевое слово "!join": ${formatMs(pipelineKeywordJoinMs)} (${(PIPELINE_TARGET / (pipelineKeywordJoinMs / 1000)).toFixed(0)} уч/с)`);
-    console.log(`  1 параметр (rules):    ${formatMs(pipelineOneRuleMs)} (${(PIPELINE_TARGET / (pipelineOneRuleMs / 1000)).toFixed(0)} уч/с)`);
-    console.log(`  Мультипараметры:       ${formatMs(pipelineMultiRuleMs)} (${(PIPELINE_TARGET / (pipelineMultiRuleMs / 1000)).toFixed(0)} уч/с)`);
+    console.log(
+      `  Ключевое слово "+":    ${formatMs(pipelineKeywordPlusMs)} (${(PIPELINE_TARGET / (pipelineKeywordPlusMs / 1000)).toFixed(0)} уч/с)`,
+    );
+    console.log(
+      `  Ключевое слово "!join": ${formatMs(pipelineKeywordJoinMs)} (${(PIPELINE_TARGET / (pipelineKeywordJoinMs / 1000)).toFixed(0)} уч/с)`,
+    );
+    console.log(
+      `  1 параметр (rules):    ${formatMs(pipelineOneRuleMs)} (${(PIPELINE_TARGET / (pipelineOneRuleMs / 1000)).toFixed(0)} уч/с)`,
+    );
+    console.log(
+      `  Мультипараметры:       ${formatMs(pipelineMultiRuleMs)} (${(PIPELINE_TARGET / (pipelineMultiRuleMs / 1000)).toFixed(0)} уч/с)`,
+    );
     console.log('  --- Скорость счётчика (время до N уч.) ---');
     for (const m of COUNTER_MILESTONES) {
       if (counterReachedAt[m] != null) {
@@ -494,12 +549,24 @@ async function runLoadTest() {
     console.log('\nПримерный расчёт на проде (x' + PROD_FACTOR + ' быстрее):');
     console.log(`  500 участников (1 розыгрыш):   ~${formatMs(t500_1_ms / PROD_FACTOR)}`);
     console.log(`  500 участников (2 розыгрыша):  ~${formatMs(t500_2_ms / PROD_FACTOR)}`);
-    console.log(`  1500 уч/с на проде:            ~${(r1500.throughput * PROD_FACTOR).toFixed(0)} уч/с`);
-    console.log(`  10000 уч/с на проде:            ~${(r10000.throughput * PROD_FACTOR).toFixed(0)} уч/с`);
-    console.log('\nЧто измерено: этапы 1–4 — прямой addParticipant; 5–8 — пайплайн с ключами/параметрами;');
-    console.log('  9 — скорость счётчика; 10 — 2 чата одновременно; 11 — детальная проверка (БД total/eligible, Redis).');
-    console.log('Почему мультипараметры (этапы 8, 10) долго: при fake token каждый участник = 2–3 вызова Twitch API (subOnly, excludeVip);');
-    console.log('  запросы падают по 401 и упираются в таймаут (~5 с). На проде с реальным токеном и кэшем Redis (1 ч) — в разы быстрее.');
+    console.log(
+      `  1500 уч/с на проде:            ~${(r1500.throughput * PROD_FACTOR).toFixed(0)} уч/с`,
+    );
+    console.log(
+      `  10000 уч/с на проде:            ~${(r10000.throughput * PROD_FACTOR).toFixed(0)} уч/с`,
+    );
+    console.log(
+      '\nЧто измерено: этапы 1–4 — прямой addParticipant; 5–8 — пайплайн с ключами/параметрами;',
+    );
+    console.log(
+      '  9 — скорость счётчика; 10 — 2 чата одновременно; 11 — детальная проверка (БД total/eligible, Redis).',
+    );
+    console.log(
+      'Почему мультипараметры (этапы 8, 10) долго: при fake token каждый участник = 2–3 вызова Twitch API (subOnly, excludeVip);',
+    );
+    console.log(
+      '  запросы падают по 401 и упираются в таймаут (~5 с). На проде с реальным токеном и кэшем Redis (1 ч) — в разы быстрее.',
+    );
     console.log('В проде путь: IRC → Bull → правила → addParticipant → Redis → WebSocket.');
     console.log('Для каналов 40k+ онлайна чат может давать сотни сообщений в секунду.');
     console.log('Рекомендуется: Redis и БД на проде, индексы по giveawayId/twitchUserId.');

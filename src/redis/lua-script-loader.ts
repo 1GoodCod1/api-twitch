@@ -59,7 +59,7 @@ export class LuaScriptLoader {
 
     for (const filename of scriptFiles) {
       const scriptPath = path.join(this.scriptsDir, filename);
-      
+
       if (!fs.existsSync(scriptPath)) {
         console.warn(`Lua script not found: ${scriptPath}`);
         continue;
@@ -84,7 +84,7 @@ export class LuaScriptLoader {
   async registerScripts(redis: Redis): Promise<void> {
     for (const [name, scriptObj] of this.scripts.entries()) {
       try {
-        const sha = await redis.script('LOAD', scriptObj.script) as string;
+        const sha = (await redis.script('LOAD', scriptObj.script)) as string;
         scriptObj.sha = sha;
         console.log(`Registered Lua script: ${name} (SHA: ${sha.substring(0, 8)}...)`);
       } catch (error) {
@@ -120,7 +120,7 @@ export class LuaScriptLoader {
     args: (string | number)[],
   ): Promise<unknown> {
     const sha = this.getScriptSha(scriptName);
-    
+
     if (!sha) {
       throw new Error(`Lua script not found: ${scriptName}`);
     }
@@ -137,20 +137,20 @@ export class LuaScriptLoader {
         if (!script) {
           throw new Error(`Lua script source not found: ${scriptName}`);
         }
-        
+
         // Выполняем через EVAL
         const result = await redis.eval(script, keys.length, ...keys, ...args);
-        
+
         // Перезагружаем SHA для будущих вызовов
-        const newSha = await redis.script('LOAD', script) as string;
+        const newSha = (await redis.script('LOAD', script)) as string;
         const scriptObj = this.scripts.get(scriptName);
         if (scriptObj) {
           scriptObj.sha = newSha;
         }
-        
+
         return result;
       }
-      
+
       throw error;
     }
   }
@@ -167,7 +167,7 @@ export class LuaScriptLoader {
       return false;
     }
 
-    const results = await redis.script('EXISTS', ...shas) as number[];
+    const results = (await redis.script('EXISTS', ...shas)) as number[];
     return results.every((exists: number) => exists === 1);
   }
 }

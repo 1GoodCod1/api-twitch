@@ -20,7 +20,8 @@ import { ParticipantsModule } from '../participants/participants.module.js';
         secret: config.getOrThrow<string>('JWT_SECRET'),
         signOptions: {
           algorithm: 'HS256',
-          expiresIn: (config.get<string>('JWT_EXPIRES_IN') || '1d') as JwtModuleOptions['signOptions'] extends { expiresIn?: infer E } ? E : never,
+          expiresIn: (config.get<string>('JWT_EXPIRES_IN') ||
+            '1d') as JwtModuleOptions['signOptions'] extends { expiresIn?: infer E } ? E : never,
         },
         verifyOptions: { algorithms: ['HS256'] },
       }),

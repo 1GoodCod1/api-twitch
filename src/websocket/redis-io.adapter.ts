@@ -10,7 +10,10 @@ export class RedisIoAdapter extends IoAdapter {
   private adapterConstructor: any;
   private readonly logger = new Logger(RedisIoAdapter.name);
 
-  constructor(private app: any, private configService: ConfigService) {
+  constructor(
+    private app: any,
+    private configService: ConfigService,
+  ) {
     super(app);
   }
 
@@ -34,7 +37,9 @@ export class RedisIoAdapter extends IoAdapter {
       this.adapterConstructor = createAdapter(pubClient, subClient);
       this.logger.log('Socket.IO Redis adapter connected');
     } catch (err) {
-      this.logger.warn(`Socket.IO Redis adapter connection failed (horizontal scaling disabled): ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `Socket.IO Redis adapter connection failed (horizontal scaling disabled): ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

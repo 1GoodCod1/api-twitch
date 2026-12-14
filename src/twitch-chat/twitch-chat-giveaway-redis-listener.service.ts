@@ -36,7 +36,10 @@ export class TwitchChatGiveawayRedisListenerService {
         /* ignore */
       }
     };
-    await this.redisService.subscribe(GIVEAWAY_REDIS_CHANNELS.wildcard, this.giveawayWildcardCallback);
+    await this.redisService.subscribe(
+      GIVEAWAY_REDIS_CHANNELS.wildcard,
+      this.giveawayWildcardCallback,
+    );
 
     this.giveawayEventsCallback = (message: string) => {
       try {
@@ -64,7 +67,10 @@ export class TwitchChatGiveawayRedisListenerService {
             break;
         }
       } catch (error) {
-        this.logger.error('Error handling giveaway event', error instanceof Error ? error.stack : String(error));
+        this.logger.error(
+          'Error handling giveaway event',
+          error instanceof Error ? error.stack : String(error),
+        );
       }
     };
     await this.redisService.subscribe(GIVEAWAY_REDIS_CHANNELS.events, this.giveawayEventsCallback);
@@ -72,11 +78,17 @@ export class TwitchChatGiveawayRedisListenerService {
 
   async unsubscribeAll(): Promise<void> {
     if (this.giveawayWildcardCallback) {
-      await this.redisService.unsubscribe(GIVEAWAY_REDIS_CHANNELS.wildcard, this.giveawayWildcardCallback);
+      await this.redisService.unsubscribe(
+        GIVEAWAY_REDIS_CHANNELS.wildcard,
+        this.giveawayWildcardCallback,
+      );
       this.giveawayWildcardCallback = undefined;
     }
     if (this.giveawayEventsCallback) {
-      await this.redisService.unsubscribe(GIVEAWAY_REDIS_CHANNELS.events, this.giveawayEventsCallback);
+      await this.redisService.unsubscribe(
+        GIVEAWAY_REDIS_CHANNELS.events,
+        this.giveawayEventsCallback,
+      );
       this.giveawayEventsCallback = undefined;
     }
   }

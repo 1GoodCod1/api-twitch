@@ -21,9 +21,7 @@ export class CryptoService {
     let raw = configService.get<string>('TOKEN_ENCRYPTION_KEY')?.trim();
     if (!raw) {
       if (isProd) {
-        throw new Error(
-          'TOKEN_ENCRYPTION_KEY is required (32 bytes, base64 or hex)',
-        );
+        throw new Error('TOKEN_ENCRYPTION_KEY is required (32 bytes, base64 or hex)');
       }
       this.logger.warn(
         'TOKEN_ENCRYPTION_KEY is not set — using dest fallback. Set a real key before encrypting production tokens.',
@@ -52,12 +50,7 @@ export class CryptoService {
     const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     return (
-      PREFIX +
-      iv.toString('base64') +
-      ':' +
-      tag.toString('base64') +
-      ':' +
-      enc.toString('base64')
+      PREFIX + iv.toString('base64') + ':' + tag.toString('base64') + ':' + enc.toString('base64')
     );
   }
 
@@ -87,7 +80,7 @@ export class CryptoService {
       decipher.setAuthTag(tag);
       const dec = Buffer.concat([decipher.update(ct), decipher.final()]);
       return dec.toString('utf8');
-    } catch (err) {
+    } catch {
       this.logger.error('Failed to decrypt token (auth tag mismatch or wrong key)');
       throw new InternalServerErrorException('Failed to decrypt token');
     }

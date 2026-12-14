@@ -13,6 +13,7 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { StreamerGuard } from '../auth/guards/streamer.guard.js';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { RequireAssistantPermission } from '../auth/decorators/require-assistant-permission.decorator.js';
 import { NotesService } from './notes.service.js';
 import { CreateNoteDto } from './dto/create-note.dto.js';
 import { UpdateNoteDto } from './dto/update-note.dto.js';
@@ -28,16 +29,14 @@ export class NotesController {
   ) {}
 
   @Post()
+  @RequireAssistantPermission('manageDeposits')
   async create(@CurrentUser() streamer: Streamer, @Body() createDto: CreateNoteDto) {
     await this.streamersService.ensureStreamer(streamer.id);
     return this.notesService.create(streamer.id, createDto);
   }
 
   @Get()
-  async findAll(
-    @CurrentUser() streamer: Streamer,
-    @Query('winnerId') winnerId?: string,
-  ) {
+  async findAll(@CurrentUser() streamer: Streamer, @Query('winnerId') winnerId?: string) {
     await this.streamersService.ensureStreamer(streamer.id);
     return this.notesService.findAll(streamer.id, winnerId);
   }
@@ -57,6 +56,7 @@ export class NotesController {
   }
 
   @Patch(':id')
+  @RequireAssistantPermission('manageDeposits')
   async update(
     @CurrentUser() streamer: Streamer,
     @Param('id', ParseUUIDPipe) id: string,
@@ -66,6 +66,7 @@ export class NotesController {
   }
 
   @Delete(':id')
+  @RequireAssistantPermission('manageDeposits')
   async remove(@CurrentUser() streamer: Streamer, @Param('id', ParseUUIDPipe) id: string) {
     await this.notesService.delete(id, streamer.id);
     return { message: 'Note deleted successfully' };

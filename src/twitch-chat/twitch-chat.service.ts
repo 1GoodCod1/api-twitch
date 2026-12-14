@@ -30,7 +30,7 @@ export class TwitchChatService implements OnModuleInit, OnModuleDestroy {
     await this.archive.shutdown();
     this.runtime.clearAll();
   }
-  
+
   getChatBufferStats(): { size: number; dropped: number } {
     return this.archive.getChatBufferStats();
   }

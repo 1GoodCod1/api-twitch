@@ -1,4 +1,15 @@
-import { Controller, Get, Param, Post, Query, Body, ValidationPipe, UsePipes, UseInterceptors, BadRequestException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Body,
+  ValidationPipe,
+  UsePipes,
+  UseInterceptors,
+  BadRequestException,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { PublicService } from './public.service.js';
 import { WinnersService } from '../winners/winners.service.js';
@@ -34,6 +45,26 @@ export class PublicController {
     return this.publicService.getTwitchUserStats(userId, streamerChannelId);
   }
 
+  /** Значки чата Twitch: глобальные + канала (?channelId=). «set/version» → url. */
+  @Get('twitch/badges')
+  async getChatBadges(@Query('channelId') channelId?: string) {
+    const id = channelId && /^\d{1,20}$/.test(channelId) ? channelId : undefined;
+    return this.publicService.getChatBadges(id);
+  }
+
+  /** Аватарки для анимаций (кейс, лента): ?logins=a,b,c — до 100 логинов. Ответы из Redis-кэша, поэтому лимит мягче. */
+  @Throttle({ default: { limit: 120, ttl: 60000 } })
+  @Get('twitch/avatars')
+  async getAvatars(@Query('logins') logins?: string) {
+    const list = (logins ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[a-zA-Z0-9_]{1,25}$/.test(s))
+      .slice(0, 100);
+    if (list.length === 0) return {};
+    return this.publicService.getAvatarsByLogins(list);
+  }
+
   @Get('twitch/user/:username')
   @UsePipes(new ValidationPipe({ transform: true }))
   async findTwitchUser(@Param() params: TwitchUsernameParamDto) {
@@ -41,10 +72,7 @@ export class PublicController {
   }
 
   @Get('twitch/user/by-id/:userId/follows')
-  async getTwitchUserFollows(
-    @Param('userId') userId: string,
-    @Query('force') force?: string,
-  ) {
+  async getTwitchUserFollows(@Param('userId') userId: string, @Query('force') force?: string) {
     if (!userId?.trim()) throw new BadRequestException('userId is required');
     const shouldForce = force === 'true' || force === '1';
     return this.publicService.getTwitchUserFollows(userId.trim(), shouldForce);
@@ -90,10 +118,7 @@ export class PublicController {
   @UseInterceptors(BruteForceGuard)
   @Post('winner/:token/respond')
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
-  async winnerRespond(
-    @Param('token') token: string,
-    @Body() body: WinnerRespondDto,
-  ) {
+  async winnerRespond(@Param('token') token: string, @Body() body: WinnerRespondDto) {
     if (!token || token.length < 32 || token.length > 64 || !/^[a-f0-9]+$/.test(token)) {
       return { success: false, error: 'Invalid token format' };
     }

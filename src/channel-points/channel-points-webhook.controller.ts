@@ -34,8 +34,7 @@ export class ChannelPointsWebhookController {
       twitchSendsPostTo: publicPostUrl,
       callbackUrlConfigured: this.eventSub.getCallbackUrl().length > 0,
       secretConfigured: this.eventSub.getWebhookSecret().length >= 10,
-      hint:
-        'Только для dev: в production этот ответ укорочен. POST webhook проверяется подписью Twitch, без секрета в теле.',
+      hint: 'Только для dev: в production этот ответ укорочен. POST webhook проверяется подписью Twitch, без секрета в теле.',
     };
   }
 
@@ -44,23 +43,23 @@ export class ChannelPointsWebhookController {
   async handle(@Req() req: WebhookRequest, @Res() res: Response): Promise<void> {
     const rawBody = req.rawBody;
     if (!rawBody || !Buffer.isBuffer(rawBody)) {
-      this.logger.warn('EventSub webhook: нет rawBody — проверьте middleware для /webhooks/twitch/eventsub');
+      this.logger.warn(
+        'EventSub webhook: нет rawBody — проверьте middleware для /webhooks/twitch/eventsub',
+      );
       res.status(400).send('raw body required');
       return;
     }
 
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
     const messageType = req.headers['twitch-eventsub-message-type'] as string | undefined;
-    const result = await this.eventSub.handleWebhook(
-      messageType,
-      body,
-      rawBody,
-      {
-        messageId: req.headers['twitch-eventsub-message-id'] as string | undefined,
-        messageTimestamp: req.headers['twitch-eventsub-message-timestamp'] as string | undefined,
-        messageSignature: req.headers['twitch-eventsub-message-signature'] as string | undefined,
-      },
-    );
+    const result = await this.eventSub.handleWebhook(messageType, body, rawBody, {
+      messageId: req.headers['twitch-eventsub-message-id'] as string | undefined,
+      messageTimestamp: req.headers['twitch-eventsub-message-timestamp'] as string | undefined,
+      messageSignature: req.headers['twitch-eventsub-message-signature'] as string | undefined,
+    });
 
     if (result.status === 200 && messageType === 'webhook_callback_verification') {
       const challenge = typeof result.body === 'string' ? result.body : '';

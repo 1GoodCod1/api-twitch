@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Optional,
+} from '@nestjs/common';
 import { FairnessService } from '../fairness/fairness.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
@@ -48,7 +54,9 @@ export class WinnersService {
     return winner;
   }
 
-  async findWinnerByToken(token: string): Promise<{ twitchUsername: string; giveawayTitle: string } | null> {
+  async findWinnerByToken(
+    token: string,
+  ): Promise<{ twitchUsername: string; giveawayTitle: string } | null> {
     const winner = await this.prisma.winner.findUnique({
       where: { winnerToken: token, status: WinnerStatus.WON },
       include: { giveaway: true },
@@ -64,7 +72,9 @@ export class WinnersService {
 
   async respondByToken(token: string, message: string): Promise<{ success: boolean }> {
     if (message.length > WinnersService.MAX_RESPONSE_MESSAGE_LENGTH) {
-      throw new BadRequestException(`Message too long (max ${WinnersService.MAX_RESPONSE_MESSAGE_LENGTH} characters)`);
+      throw new BadRequestException(
+        `Message too long (max ${WinnersService.MAX_RESPONSE_MESSAGE_LENGTH} characters)`,
+      );
     }
     const winner = await this.prisma.winner.findUnique({
       where: { winnerToken: token, status: WinnerStatus.WON },
@@ -109,11 +119,7 @@ export class WinnersService {
     if (!trimmed) return false;
 
     const t = new Date(timestamp);
-    const timeStr = [
-      t.getHours(),
-      t.getMinutes(),
-      t.getSeconds(),
-    ]
+    const timeStr = [t.getHours(), t.getMinutes(), t.getSeconds()]
       .map((n) => n.toString().padStart(2, '0'))
       .join(':');
     const line = `${timeStr} ${username}: ${trimmed}`;
@@ -131,6 +137,8 @@ export class WinnersService {
         WHERE "giveawayId" = ${giveawayId}
           AND "twitchUserId" = ${twitchUserId}
           AND "status" = ${WinnerStatus.WON}::"WinnerStatus"
+          -- ответ — только сообщения после победы (запас 2 с на разницу часов API и базы)
+          AND "wonAt" <= ${new Date(t.getTime() + 2000)}
         ORDER BY "wonAt" DESC
         LIMIT 1
       )
@@ -169,9 +177,10 @@ export class WinnersService {
   }
 
   /** Подтягивает аватарку победителя из Twitch, если в БД пусто. Мутирует объект winner. */
-  private async ensureWinnerUserAvatar(
-    winner: { twitchUserId: string; user: Pick<User, 'id' | 'twitchAvatar'> | null },
-  ): Promise<void> {
+  private async ensureWinnerUserAvatar(winner: {
+    twitchUserId: string;
+    user: Pick<User, 'id' | 'twitchAvatar'> | null;
+  }): Promise<void> {
     if (!winner?.user?.id || winner.user.twitchAvatar) return;
     if (!winner.twitchUserId) return;
     const avatarUrl = await this.twitchService.getProfileImageUrlByUserId(winner.twitchUserId);
@@ -237,11 +246,20 @@ export class WinnersService {
     return winner;
   }
 
-  /** Последние сообщения от победителя в чате (по userId) */
+  /**
+   * Сообщения победителя в чате — только на канале этого стримера:
+   * что человек пишет у других стримеров, сюда не попадает.
+   */
   async getWinnerRecentMessages(winnerId: string, limit = 50, streamerId?: string) {
     const winner = await this.findOne(winnerId, streamerId);
+    const owner = await this.prisma.streamer.findUnique({
+      where: { id: winner.streamerId },
+      select: { twitchChannelId: true },
+    });
+    const channelId = owner?.twitchChannelId;
+    if (!channelId) return [];
     const messages = await this.prisma.chatMessage.findMany({
-      where: { userId: winner.userId },
+      where: { twitchUserId: winner.twitchUserId, channelId },
       orderBy: { timestamp: 'desc' },
       take: limit,
       select: {
@@ -249,6 +267,7 @@ export class WinnersService {
         message: true,
         timestamp: true,
         channelId: true,
+        giveawayId: true,
       },
     });
     return messages;
@@ -308,7 +327,11 @@ export class WinnersService {
         ...(reason ? { rerollReason: reason } : {}),
       },
     });
-    await this.fairnessService?.markRollOutcomeByWinnerId(winnerId, 'REROLLED', reason ?? 'NO_RESPONSE');
+    await this.fairnessService?.markRollOutcomeByWinnerId(
+      winnerId,
+      'REROLLED',
+      reason ?? 'NO_RESPONSE',
+    );
     await this.invalidateUserStats(current.twitchUserId);
     return updated;
   }

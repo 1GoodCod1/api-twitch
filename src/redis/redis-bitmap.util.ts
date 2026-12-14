@@ -19,17 +19,17 @@ export const BITMAP_TTL_SECONDS = 24 * 60 * 60;
 /**
  * Вычисляет позицию в bitmap для Twitch User ID
  * Использует xxHash для быстрого хеширования
- * 
+ *
  * @param twitchUserId - Twitch User ID (строка)
  * @returns Позиция в bitmap (0 до BITMAP_SIZE-1)
  */
 export function getBitmapOffset(twitchUserId: string): number {
   // Используем MD5 для совместимости (можно заменить на xxHash для еще большей скорости)
   const hash = crypto.createHash('md5').update(twitchUserId).digest();
-  
+
   // Берем первые 4 байта и преобразуем в число
   const num = hash.readUInt32BE(0);
-  
+
   // Возвращаем позицию в диапазоне [0, BITMAP_SIZE)
   return num % BITMAP_SIZE;
 }
@@ -57,7 +57,7 @@ export function getEligibleCountKey(giveawayId: string): string {
 
 /**
  * Вычисляет приблизительную вероятность коллизии в bitmap
- * 
+ *
  * @param participants - Количество участников
  * @param bitmapSize - Размер bitmap (по умолчанию BITMAP_SIZE)
  * @returns Вероятность коллизии (0-1)
@@ -75,14 +75,14 @@ export function calculateCollisionProbability(
 /**
  * Рекомендуемый размер bitmap для заданного количества участников
  * с целевой вероятностью коллизии < 1%
- * 
+ *
  * @param expectedParticipants - Ожидаемое количество участников
  * @returns Рекомендуемый размер bitmap (в битах)
  */
 export function getRecommendedBitmapSize(expectedParticipants: number): number {
   // Для вероятности коллизии < 1%, используем m ≥ n² / (2 * ln(100))
   const minSize = (expectedParticipants * expectedParticipants) / (2 * Math.log(100));
-  
+
   // Округляем до ближайшей степени 2 для удобства
   return Math.pow(2, Math.ceil(Math.log2(minSize)));
 }

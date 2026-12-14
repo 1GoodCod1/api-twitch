@@ -3,7 +3,6 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { getBitmapOffset } from '../redis/redis-bitmap.util.js';
-import { Participant } from '@prisma/client';
 
 /**
  * Fast Path сервис для регистрации участников розыгрыша
@@ -45,7 +44,9 @@ export class ParticipantRegistrationService implements OnModuleInit, OnModuleDes
       () => this.flushParticipantBuffer(),
       PARTICIPANT_BATCH_INTERVAL_MS,
     );
-    console.log(`ParticipantRegistrationService: Bitmap registration ${this.useBitmapRegistration ? 'ENABLED' : 'DISABLED'}`);
+    console.log(
+      `ParticipantRegistrationService: Bitmap registration ${this.useBitmapRegistration ? 'ENABLED' : 'DISABLED'}`,
+    );
   }
 
   async onModuleDestroy() {
@@ -59,7 +60,7 @@ export class ParticipantRegistrationService implements OnModuleInit, OnModuleDes
   /**
    * Быстрая регистрация участника (Fast Path - без правил)
    * Использует Redis Bitmap + Lua скрипт для атомарной проверки и регистрации
-   * 
+   *
    * @returns { registered: boolean, alreadyParticipated: boolean }
    */
   async registerParticipantFastPath(
@@ -115,7 +116,7 @@ export class ParticipantRegistrationService implements OnModuleInit, OnModuleDes
   /**
    * Быстрая регистрация участника в ДВУХ розыгрышах одновременно
    * Оптимизация для случая, когда у стримера 2 активных розыгрыша
-   * 
+   *
    * @returns { giveaway1: result, giveaway2: result }
    */
   async registerParticipantDualFastPath(
@@ -261,12 +262,12 @@ export class ParticipantRegistrationService implements OnModuleInit, OnModuleDes
           : undefined;
       const isForeignKeyError = code === 'P2003';
       const isTransactionError = code === 'P2028';
-      
+
       if (isTestEnv && (isForeignKeyError || isTransactionError)) {
         // Тихо игнорируем - это ожидаемо в тестах Redis performance
         return;
       }
-      
+
       console.error('flushParticipantBuffer error:', err);
       // Возвращаем обратно в буфер при ошибке
       this.participantBuffer.unshift(...batch);

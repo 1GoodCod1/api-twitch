@@ -2,9 +2,9 @@
 apiVersion: 1
 
 providers:
-  - name: 'VibeLoot'
+  - name: 'STROGO TV'
     orgId: 1
-    folder: 'VibeLoot'
+    folder: 'STROGO TV'
     type: file
     disableDeletion: false
     editable: true

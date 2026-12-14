@@ -55,7 +55,9 @@ export class ChannelPointsEventSubService {
     }
     const ts = Date.parse(messageTimestamp);
     if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > EVENT_SUB_MAX_AGE_MS) {
-      this.logger.warn(`EventSub: stale or invalid timestamp ${messageTimestamp} (messageId=${messageId})`);
+      this.logger.warn(
+        `EventSub: stale or invalid timestamp ${messageTimestamp} (messageId=${messageId})`,
+      );
       return false;
     }
     const expectedHex = signatureHeader.slice(7);
@@ -84,7 +86,14 @@ export class ChannelPointsEventSubService {
       messageSignature?: string;
     },
   ): Promise<{ status: number; body: string | Record<string, unknown> }> {
-    if (!this.verifySignature(headers.messageId, headers.messageTimestamp, rawBody, headers.messageSignature)) {
+    if (
+      !this.verifySignature(
+        headers.messageId,
+        headers.messageTimestamp,
+        rawBody,
+        headers.messageSignature,
+      )
+    ) {
       return { status: 403, body: 'invalid signature' };
     }
 
@@ -110,9 +119,13 @@ export class ChannelPointsEventSubService {
       if (sub?.type === EVENT_SUB_POINTS_TYPE) {
         const ev = body.event as ChannelPointsRedemptionEventV1 | undefined;
         if (ev) {
-          void this.redemptionService.applyRedemption(ev).catch((err: unknown) =>
-            this.logger.error(`applyRedemption: ${err instanceof Error ? err.message : String(err)}`),
-          );
+          void this.redemptionService
+            .applyRedemption(ev)
+            .catch((err: unknown) =>
+              this.logger.error(
+                `applyRedemption: ${err instanceof Error ? err.message : String(err)}`,
+              ),
+            );
         }
       }
 
@@ -122,7 +135,9 @@ export class ChannelPointsEventSubService {
           void this.redisService
             .publish('stream:offline', ev.broadcaster_user_id)
             .catch((err: unknown) =>
-              this.logger.warn(`stream.offline publish: ${err instanceof Error ? err.message : String(err)}`),
+              this.logger.warn(
+                `stream.offline publish: ${err instanceof Error ? err.message : String(err)}`,
+              ),
             );
         }
       }
@@ -144,7 +159,7 @@ export class ChannelPointsEventSubService {
 
     const broadcasterId = streamer.twitchChannelId;
     const dedupeKey = `eventsub:stream_offline:${broadcasterId}`;
-    if (await this.redisService.get(dedupeKey) === '1') return;
+    if ((await this.redisService.get(dedupeKey)) === '1') return;
 
     const accessToken = this.cryptoService.decrypt(streamer.accessToken);
     const listed = await this.fetchAllSubscriptions(accessToken, clientId);
@@ -215,14 +230,25 @@ export class ChannelPointsEventSubService {
       return;
     }
 
-    const created = await this.createPointsSubscription(accessToken, clientId, broadcasterId, callbackUrl, secret);
+    const created = await this.createPointsSubscription(
+      accessToken,
+      clientId,
+      broadcasterId,
+      callbackUrl,
+      secret,
+    );
     if (created) {
       await this.redisService.set(dedupeKey, '1', 7 * 24 * 60 * 60);
-      this.logger.log(`EventSub: подписка ${EVENT_SUB_POINTS_TYPE} для broadcaster ${broadcasterId}`);
+      this.logger.log(
+        `EventSub: подписка ${EVENT_SUB_POINTS_TYPE} для broadcaster ${broadcasterId}`,
+      );
     }
   }
 
-  private async fetchAllSubscriptions(accessToken: string, clientId: string): Promise<HelixSubRow[]> {
+  private async fetchAllSubscriptions(
+    accessToken: string,
+    clientId: string,
+  ): Promise<HelixSubRow[]> {
     const out: HelixSubRow[] = [];
     let cursor: string | undefined;
     do {

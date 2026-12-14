@@ -33,13 +33,15 @@ describe('High Load Simulation (100k participants)', () => {
       providers: [ParticipantRegistrationService, RedisService, PrismaService],
     }).compile();
 
-    registrationService = module.get<ParticipantRegistrationService>(ParticipantRegistrationService);
+    registrationService = module.get<ParticipantRegistrationService>(
+      ParticipantRegistrationService,
+    );
     redisService = module.get<RedisService>(RedisService);
     prismaService = module.get<PrismaService>(PrismaService);
 
     // Initialize RedisService and register Lua scripts
     await redisService.onModuleInit();
-    
+
     // Initialize ParticipantRegistrationService (starts batch timer)
     await registrationService.onModuleInit();
   });
@@ -47,16 +49,16 @@ describe('High Load Simulation (100k participants)', () => {
   afterAll(async () => {
     // Stop batch timers FIRST to prevent logging after tests
     await registrationService.onModuleDestroy();
-    
+
     // Cleanup Redis keys
     await redisService.del(`giveaway:bitmap:${TEST_GIVEAWAY_ID}`);
     await redisService.del(`giveaway:participants:${TEST_GIVEAWAY_ID}`);
     await redisService.del(`giveaway:count:eligible:${TEST_GIVEAWAY_ID}`);
-    
+
     // Close connections
     await redisService.onModuleDestroy();
     await prismaService.$disconnect();
-    
+
     // Give a moment for cleanup
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
@@ -109,7 +111,7 @@ describe('High Load Simulation (100k participants)', () => {
 
       for (let batch = 0; batch < participantCount / batchSize; batch++) {
         const promises: Promise<any>[] = [];
-        
+
         for (let i = 0; i < batchSize; i++) {
           const index = batch * batchSize + i;
           const twitchUserId = `twitch_user_load_${index}`;
@@ -152,19 +154,19 @@ describe('High Load Simulation (100k participants)', () => {
       const participantCount = 100000;
       const batchSize = 1000;
       const testGiveawayId = 'bitmap-test-' + Date.now();
-      
+
       console.log(`\n📊 Bitmap Memory Test (100k participants):`);
       const startTime = Date.now();
 
       // Регистрируем 100k участников напрямую через bitmap (без DB для скорости теста)
       for (let batch = 0; batch < participantCount / batchSize; batch++) {
         const promises: Promise<any>[] = [];
-        
+
         for (let i = 0; i < batchSize; i++) {
           const index = batch * batchSize + i;
           const twitchUserId = `twitch_user_${index}`;
           const bitOffset = getBitmapOffset(twitchUserId);
-          
+
           const promise = redisService.checkAndRegisterParticipant(
             testGiveawayId,
             twitchUserId,
@@ -175,7 +177,7 @@ describe('High Load Simulation (100k participants)', () => {
         }
 
         await Promise.all(promises);
-        
+
         if (batch % 10 === 0) {
           const progress = ((batch / (participantCount / batchSize)) * 100).toFixed(0);
           process.stdout.write(`\r   Progress: ${progress}%`);
@@ -276,7 +278,7 @@ describe('High Load Simulation (100k participants)', () => {
       const promises: Promise<any>[] = [];
       for (let i = 0; i < participantCount; i++) {
         const twitchUserId = `concurrent_user_${i}`;
-        
+
         // Регистрируем в оба розыгрыша одновременно
         const promise = registrationService.registerParticipantDualFastPath(
           giveawayId1,
@@ -295,7 +297,7 @@ describe('High Load Simulation (100k participants)', () => {
       const results = await Promise.all(promises);
       const endTime = Date.now();
       const duration = endTime - startTime;
-      const throughput = (participantCount * 2 / duration) * 1000; // 2 registrations per participant
+      const throughput = ((participantCount * 2) / duration) * 1000; // 2 registrations per participant
 
       console.log(`\n📊 Concurrent Giveaways Performance:`);
       console.log(`   Participants per giveaway: ${participantCount}`);

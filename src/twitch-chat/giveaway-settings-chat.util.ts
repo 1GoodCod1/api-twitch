@@ -20,6 +20,13 @@ export function getChatKeywordTrimmed(settings: unknown): string {
 }
 
 /** Режим «любое сообщение»: явный any_message / пустой keyword. */
-export function isAnyMessageChatEntry(entryModeNormalized: string, keywordTrimmed: string): boolean {
-  return entryModeNormalized === 'any_message' || entryModeNormalized === 'anymessage' || keywordTrimmed === '';
+export function isAnyMessageChatEntry(
+  entryModeNormalized: string,
+  keywordTrimmed: string,
+): boolean {
+  return (
+    entryModeNormalized === 'any_message' ||
+    entryModeNormalized === 'anymessage' ||
+    keywordTrimmed === ''
+  );
 }

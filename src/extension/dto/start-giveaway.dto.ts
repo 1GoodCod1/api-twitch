@@ -1,13 +1,4 @@
-import {
-  IsString,
-  IsInt,
-  IsOptional,
-  IsBoolean,
-  IsIn,
-  MaxLength,
-  Min,
-  Max,
-} from 'class-validator';
+import { IsString, IsInt, IsOptional, IsBoolean, IsIn, MaxLength, Min, Max } from 'class-validator';
 
 export class StartGiveawayDto {
   @IsString()

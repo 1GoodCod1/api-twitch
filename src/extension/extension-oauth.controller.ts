@@ -1,12 +1,4 @@
-import {
-  Controller,
-  Get,
-  Query,
-  Res,
-  Session,
-  Logger,
-  BadRequestException,
-} from '@nestjs/common';
+import { Controller, Get, Query, Res, Session, Logger, BadRequestException } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import type { Response } from 'express';
 import { ConfigService } from '@nestjs/config';
@@ -73,6 +65,7 @@ export class ExtensionOAuthController {
       'moderator:read:followers',
       'channel:read:redemptions',
       'channel:manage:redemptions',
+      'moderator:read:chatters',
     ].join('+');
 
     const authUrl =
@@ -123,7 +116,13 @@ export class ExtensionOAuthController {
         this.logger.warn(
           `Extension OAuth mismatch: ext channel_id=${channelId}, authorized user=${user.id}`,
         );
-        return res.send(closePopupHtml('Please authorize with the same account as the channel.', false, openerOrigin));
+        return res.send(
+          closePopupHtml(
+            'Please authorize with the same account as the channel.',
+            false,
+            openerOrigin,
+          ),
+        );
       }
 
       await this.oauthService.upsertStreamerFromOAuth({
@@ -145,7 +144,9 @@ export class ExtensionOAuthController {
       return res.send(closePopupHtml('Connected successfully!', true, openerOrigin));
     } catch (err) {
       this.logger.error(`Extension OAuth callback error: ${String(err)}`);
-      return res.send(closePopupHtml('Authorization failed. Please try again.', false, openerOrigin));
+      return res.send(
+        closePopupHtml('Authorization failed. Please try again.', false, openerOrigin),
+      );
     }
   }
 
@@ -189,7 +190,12 @@ export class ExtensionOAuthController {
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // Twitch extension config panels are served from *.ext-twitch.tv and the supervisor frame.
@@ -200,13 +206,14 @@ const TWITCH_EXT_BASE_ORIGINS = [
 ];
 
 function closePopupHtml(message: string, success: boolean, openerOrigin?: string): string {
+  // Keep wire message keys for backward compatibility with deployed Twitch Extension bundles.
   const msgKey = success ? 'vibeloot_oauth_complete' : 'vibeloot_oauth_failed';
   const targets = [...TWITCH_EXT_BASE_ORIGINS];
   if (openerOrigin) targets.push(openerOrigin);
   const targetsJson = JSON.stringify(targets);
   return `<!doctype html>
 <html>
-<head><title>VibeLoot</title></head>
+<head><title>1MP Studio</title></head>
 <body style="font-family:sans-serif;text-align:center;padding:40px;background:#0e0f13;color:#efeff1">
   <p style="font-size:20px">${success ? '✅' : '❌'} ${escapeHtml(message)}</p>
   <script>

@@ -21,7 +21,7 @@ export class ParticipantsService {
   ): Promise<Participant> {
     const cacheKey = `participant:${giveawayId}:${twitchUserId}`;
     const exists = await this.redisService.exists(cacheKey);
-    
+
     if (exists) {
       const existing = await this.prisma.participant.findUnique({
         where: {
@@ -88,6 +88,54 @@ export class ParticipantsService {
   /** Множество twitchUserId после fast-path регистрации (Redis SET в Lua). */
   private participantsSetKey(giveawayId: string): string {
     return `giveaway:participants:${giveawayId}`;
+  }
+
+  /** Кто писал в чат, но не прошёл правила или в чёрном списке (каждый зритель — один раз). */
+  private rejectedSetKey(giveawayId: string): string {
+    return `giveaway:rejected:${giveawayId}`;
+  }
+
+  private rejectedReasonKey(giveawayId: string): string {
+    return `giveaway:rejected:why:${giveawayId}`;
+  }
+
+  /** Зритель не прошёл проверку (причина — для истории чата). true — новый в списке (счётчик вырос). */
+  async markRejected(giveawayId: string, twitchUserId: string, reason?: string): Promise<boolean> {
+    const key = this.rejectedSetKey(giveawayId);
+    const why = this.rejectedReasonKey(giveawayId);
+    const ttl = 7 * 24 * 60 * 60;
+    const m = this.redisService.getClient().multi().sadd(key, twitchUserId).expire(key, ttl);
+    if (reason) m.hset(why, twitchUserId, reason.slice(0, 300)).expire(why, ttl);
+    const res = await m.exec();
+    return Number(res?.[0]?.[1] ?? 0) > 0;
+  }
+
+  /** Прошёл проверку позже (например, набрал сообщения) — убираем из «не прошли». */
+  async clearRejected(giveawayId: string, twitchUserId: string): Promise<boolean> {
+    const client = this.redisService.getClient();
+    await client.hdel(this.rejectedReasonKey(giveawayId), twitchUserId);
+    return (await client.srem(this.rejectedSetKey(giveawayId), twitchUserId)) > 0;
+  }
+
+  /** Причины отказа по зрителям — для истории чата после перезагрузки */
+  async getRejectedReasons(
+    giveawayId: string,
+    twitchUserIds: string[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (twitchUserIds.length === 0) return out;
+    const vals = await this.redisService
+      .getClient()
+      .hmget(this.rejectedReasonKey(giveawayId), ...twitchUserIds);
+    twitchUserIds.forEach((id, i) => {
+      if (vals[i]) out.set(id, vals[i] as string);
+    });
+    return out;
+  }
+
+  async getRejectedCount(giveawayId: string): Promise<number> {
+    const n = await this.redisService.getClient().scard(this.rejectedSetKey(giveawayId));
+    return Number.isFinite(n) ? n : 0;
   }
 
   /** Сколько человек добавлено в SET (участников «зашло» для Redis-счётчика). */
@@ -164,7 +212,7 @@ export class ParticipantsService {
   async hasParticipated(giveawayId: string, twitchUserId: string): Promise<boolean> {
     const cacheKey = `participant:${giveawayId}:${twitchUserId}`;
     const exists = await this.redisService.exists(cacheKey);
-    
+
     if (exists) {
       return true;
     }

@@ -16,7 +16,10 @@ export type GiveawayChatSnapshot = Giveaway & {
 export class GiveawayChatRuntimeService {
   private readonly activeGiveaways = new Map<string, Set<string>>();
   private readonly pendingWinnersByGiveaway = new Map<string, Set<string>>();
-  private readonly giveawayCache = new Map<string, { giveaway: GiveawayChatSnapshot; expiresAt: number }>();
+  private readonly giveawayCache = new Map<
+    string,
+    { giveaway: GiveawayChatSnapshot; expiresAt: number }
+  >();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -116,7 +119,9 @@ export class GiveawayChatRuntimeService {
     }
 
     if (this.giveawayCache.size > GIVEAWAY_CACHE_MAX_SIZE) {
-      const entries = [...this.giveawayCache.entries()].sort((a, b) => a[1].expiresAt - b[1].expiresAt);
+      const entries = [...this.giveawayCache.entries()].sort(
+        (a, b) => a[1].expiresAt - b[1].expiresAt,
+      );
       const toDelete = entries.slice(0, entries.length - GIVEAWAY_CACHE_MAX_SIZE);
       for (const [id] of toDelete) {
         this.giveawayCache.delete(id);

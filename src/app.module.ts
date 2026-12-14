@@ -16,14 +16,20 @@ import { GiveawaysModule } from './giveaways/giveaways.module.js';
 import { RulesEngineModule } from './rules-engine/rules-engine.module.js';
 import { TwitchModule } from './twitch/twitch.module.js';
 import { TwitchChatModule } from './twitch-chat/twitch-chat.module.js';
+import { ChatCommandsModule } from './chat-commands/chat-commands.module.js';
 import { ParticipantsModule } from './participants/participants.module.js';
 import { WinnersModule } from './winners/winners.module.js';
 import { NotesModule } from './notes/notes.module.js';
 import { DepositsModule } from './deposits/deposits.module.js';
+import { StreamerSitesModule } from './streamer-sites/streamer-sites.module.js';
 import { AiAnalysisModule } from './ai-analysis/ai-analysis.module.js';
 import { WebsocketModule } from './websocket/websocket.module.js';
 import { PublicModule } from './public/public.module.js';
 import { PublicGiveawayModule } from './public-giveaway/public-giveaway.module.js';
+import { LeaderboardModule } from './leaderboard/leaderboard.module.js';
+import { AirdropModule } from './airdrop/airdrop.module.js';
+import { SkinDropsModule } from './skin-drops/skin-drops.module.js';
+import { ViewerHubModule } from './viewer-hub/viewer-hub.module.js';
 import { BotChatModule } from './bot-chat/bot-chat.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { MonitoringModule } from './monitoring/monitoring.module.js';
@@ -66,14 +72,20 @@ import configuration from './config/configuration.js';
     RulesEngineModule,
     TwitchModule,
     TwitchChatModule,
+    ChatCommandsModule,
     ParticipantsModule,
     WinnersModule,
     NotesModule,
     DepositsModule,
+    StreamerSitesModule,
     AiAnalysisModule,
     WebsocketModule,
     PublicModule,
     PublicGiveawayModule,
+    LeaderboardModule,
+    AirdropModule,
+    SkinDropsModule,
+    ViewerHubModule,
     BotChatModule,
     StreamerInvitesModule,
     StreamerBlockedUsersModule,

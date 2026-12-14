@@ -1,19 +1,14 @@
-jest.mock('../../src/twitch/twitch.service', () => ({
-  TwitchService: class TwitchServiceStub {},
-}));
-
 import { Test, TestingModule } from '@nestjs/testing';
 import { AuthService } from '../../src/auth/auth.service.js';
 import { TwitchStreamerAuthService } from '../../src/auth/twitch-streamer-auth.service.js';
 import { StreamerJwtAuthService } from '../../src/auth/streamer-jwt-auth.service.js';
 import { StreamerProfileAuthService } from '../../src/auth/streamer-profile-auth.service.js';
 import { Streamer, StreamerRole } from '@prisma/client';
+import { FULL_ASSISTANT_PERMISSIONS } from '../../src/auth/types/streamer-access-jwt.types.js';
 
 describe('AuthService (facade)', () => {
   let service: AuthService;
-  let twitchStreamerAuth: jest.Mocked<
-    Pick<TwitchStreamerAuthService, 'validateTwitchStreamer'>
-  >;
+  let twitchStreamerAuth: jest.Mocked<Pick<TwitchStreamerAuthService, 'validateTwitchStreamer'>>;
   let streamerJwt: jest.Mocked<
     Pick<StreamerJwtAuthService, 'login' | 'validateJwtPayload' | 'decodeSessionClaims'>
   >;
@@ -37,6 +32,12 @@ describe('AuthService (facade)', () => {
     tokenExpiresAt: new Date(),
     role: StreamerRole.STREAMER,
     isActive: true,
+    botEnabled: false,
+    botWatchtime: true,
+    botStreak: true,
+    botCommands: true,
+    blocklistShare: false,
+    networkBlockMin: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -68,7 +69,7 @@ describe('AuthService (facade)', () => {
   });
 
   it('login делегирует в StreamerJwtAuthService', async () => {
-    streamerJwt.login.mockResolvedValue({
+    streamerJwt.login.mockReturnValue({
       access_token: 'jwt-token-123',
       refresh_token: 'rt-token-123',
       jti: 'session-uuid',
@@ -81,10 +82,13 @@ describe('AuthService (facade)', () => {
         profileImageUrl: undefined,
         displayName: mockStreamer.twitchChannelName ?? undefined,
         role: StreamerRole.STREAMER,
+        accessRole: 'OWNER',
+        actor: null,
+        permissions: { ...FULL_ASSISTANT_PERMISSIONS },
       },
     });
 
-    const result = await service.login(mockStreamer);
+    const result = service.login(mockStreamer);
 
     expect(streamerJwt.login).toHaveBeenCalledWith(mockStreamer, undefined);
     expect(result.access_token).toBe('jwt-token-123');
@@ -107,6 +111,10 @@ describe('AuthService (facade)', () => {
       profileImageUrl: undefined,
       displayName: mockStreamer.twitchChannelName ?? undefined,
       role: 'STREAMER',
+      accessRole: 'OWNER' as const,
+      actor: null,
+      permissions: { ...FULL_ASSISTANT_PERMISSIONS },
+      workspaces: [],
     };
     streamerProfile.getProfileForClient.mockResolvedValue(profile);
 

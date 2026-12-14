@@ -41,9 +41,24 @@ describe('fairness-crypto.util (Provably Fair HMAC-SHA256-52BIT-V1)', () => {
     const serverSeed = 'a'.repeat(64);
     const giveawayId = 'giveaway-test-42';
     const snapshot = buildCanonicalPoolTickets([
-      { twitchUserId: 'u1', twitchUsername: 'alpha', entryTimestamp: new Date(1000), entryWeight: 1 },
-      { twitchUserId: 'u2', twitchUsername: 'bravo', entryTimestamp: new Date(2000), entryWeight: 4 },
-      { twitchUserId: 'u3', twitchUsername: 'charlie', entryTimestamp: new Date(3000), entryWeight: 2 },
+      {
+        twitchUserId: 'u1',
+        twitchUsername: 'alpha',
+        entryTimestamp: new Date(1000),
+        entryWeight: 1,
+      },
+      {
+        twitchUserId: 'u2',
+        twitchUsername: 'bravo',
+        entryTimestamp: new Date(2000),
+        entryWeight: 4,
+      },
+      {
+        twitchUserId: 'u3',
+        twitchUsername: 'charlie',
+        entryTimestamp: new Date(3000),
+        entryWeight: 2,
+      },
     ]);
 
     const r1 = computeProvablyFairRoll(
@@ -84,7 +99,12 @@ describe('fairness-crypto.util (Provably Fair HMAC-SHA256-52BIT-V1)', () => {
     const snapshot = buildCanonicalPoolTickets([
       { twitchUserId: '771', twitchUsername: 'one', entryTimestamp: new Date(10), entryWeight: 1 },
       { twitchUserId: '882', twitchUsername: 'two', entryTimestamp: new Date(20), entryWeight: 3 },
-      { twitchUserId: '993', twitchUsername: 'three', entryTimestamp: new Date(30), entryWeight: 2 },
+      {
+        twitchUserId: '993',
+        twitchUsername: 'three',
+        entryTimestamp: new Date(30),
+        entryWeight: 2,
+      },
     ]);
     const backendRoll = computeProvablyFairRoll(
       serverSeed,
@@ -103,8 +123,12 @@ describe('fairness-crypto.util (Provably Fair HMAC-SHA256-52BIT-V1)', () => {
     const browserSeedHash = toHex(await webcrypto.subtle.digest('SHA-256', enc.encode(serverSeed)));
     expect(browserSeedHash).toBe(serverSeedHash);
 
-    const canonicalStr = snapshot.entries.map((e) => `${e.twitchUserId}:${e.entryWeight}`).join('|');
-    const browserPoolHash = toHex(await webcrypto.subtle.digest('SHA-256', enc.encode(canonicalStr)));
+    const canonicalStr = snapshot.entries
+      .map((e) => `${e.twitchUserId}:${e.entryWeight}`)
+      .join('|');
+    const browserPoolHash = toHex(
+      await webcrypto.subtle.digest('SHA-256', enc.encode(canonicalStr)),
+    );
     expect(browserPoolHash).toBe(snapshot.participantsHash);
 
     const hmacKey = await webcrypto.subtle.importKey(

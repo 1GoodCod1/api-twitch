@@ -168,6 +168,7 @@ describe('GiveawaysService', () => {
           excludeMod: false,
           followWithinDays: undefined,
           messagesMin: undefined,
+          neverWonOnly: false,
         },
       });
     });
@@ -246,7 +247,10 @@ describe('GiveawaysService', () => {
 
       await service.start(giveawayId, streamerId);
 
-      expect(rulesEngine.prefetchSubscriberSetForChannel).toHaveBeenCalledWith('ch1', 'oauth-token');
+      expect(rulesEngine.prefetchSubscriberSetForChannel).toHaveBeenCalledWith(
+        'ch1',
+        'oauth-token',
+      );
     });
   });
 

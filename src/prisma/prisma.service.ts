@@ -18,7 +18,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     pool.on('connect', (client: PoolClient) => {
       try {
-        const conn = (client as PoolClient & { connection?: { stream?: { setKeepAlive?(enable: boolean, delay: number): void } } }).connection;
+        const conn = (
+          client as PoolClient & {
+            connection?: { stream?: { setKeepAlive?(enable: boolean, delay: number): void } };
+          }
+        ).connection;
         conn?.stream?.setKeepAlive?.(true, 60_000);
       } catch {
         // ignore
@@ -29,8 +33,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
     // В тестовой среде отключаем логирование ошибок, чтобы не засорять вывод
     const isTestEnv = process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID;
-    const logLevel = isTestEnv 
-      ? [] 
+    const logLevel = isTestEnv
+      ? []
       : process.env.NODE_ENV === 'development'
         ? (['query', 'info', 'warn', 'error'] as const)
         : (['error'] as const);
@@ -47,7 +51,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     try {
       const connectPromise = this.$connect();
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Database connection timeout')), 5000)
+        setTimeout(() => reject(new Error('Database connection timeout')), 5000),
       );
       await Promise.race([connectPromise, timeoutPromise]);
     } catch (error) {
@@ -61,7 +65,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   async onModuleDestroy() {
     // Отключаем базу только при полном shutdown (не при hot-reload)
     const isHotReload = process.env.NODE_ENV === 'development';
-    
+
     if (!isHotReload) {
       try {
         await this.$disconnect();

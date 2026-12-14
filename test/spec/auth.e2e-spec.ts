@@ -6,7 +6,6 @@ import { AppModule } from '../../src/app.module.js';
 import { AuthService } from '../../src/auth/auth.service.js';
 import { StreamersService } from '../../src/streamers/streamers.service.js';
 import { SessionService } from '../../src/auth/services/session.service.js';
-import { JwtService } from '@nestjs/jwt';
 import { Streamer } from '@prisma/client';
 import { STREAMER_SESSION_COOKIE } from '../../src/auth/constants.js';
 import { supertestApp, jsonBody } from './supertest-app.js';
@@ -20,7 +19,6 @@ describe('Auth (e2e)', () => {
   let authService: AuthService;
   let streamersService: StreamersService;
   let sessionService: SessionService;
-  let jwtService: JwtService;
   let accessToken: string;
   let testStreamer: Streamer;
   const e2eSessionId = 'e2e-session-1';
@@ -45,7 +43,6 @@ describe('Auth (e2e)', () => {
     authService = moduleFixture.get<AuthService>(AuthService);
     streamersService = moduleFixture.get<StreamersService>(StreamersService);
     sessionService = moduleFixture.get<SessionService>(SessionService);
-    jwtService = moduleFixture.get<JwtService>(JwtService);
   });
 
   afterAll(async () => {

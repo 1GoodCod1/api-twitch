@@ -7,19 +7,9 @@ import { RedisModule } from '../redis/redis.module.js';
 import { GiveawaysModule } from '../giveaways/giveaways.module.js';
 
 @Module({
-  imports: [
-    PrismaModule,
-    RedisModule,
-    forwardRef(() => GiveawaysModule),
-  ],
+  imports: [PrismaModule, RedisModule, forwardRef(() => GiveawaysModule)],
   controllers: [ParticipantsController],
-  providers: [
-    ParticipantsService,
-    ParticipantRegistrationService,
-  ],
-  exports: [
-    ParticipantsService,
-    ParticipantRegistrationService,
-  ],
+  providers: [ParticipantsService, ParticipantRegistrationService],
+  exports: [ParticipantsService, ParticipantRegistrationService],
 })
 export class ParticipantsModule {}

@@ -9,9 +9,7 @@ const TWITCH_EXTENSION_ORIGINS = [
 // Matches any *.ext-twitch.tv subdomain (channel pages, developer rig, etc.)
 const EXT_TWITCH_ORIGIN_RE = /^https:\/\/[a-z0-9-]+\.ext-twitch\.tv$/;
 
-export function resolveCorsOrigins(
-  config: ConfigService,
-): (string | RegExp)[] {
+export function resolveCorsOrigins(config: ConfigService): (string | RegExp)[] {
   const raw = config.get<string>('CORS_ORIGINS');
   const base: (string | RegExp)[] = raw
     ? raw

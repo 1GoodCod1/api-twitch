@@ -32,10 +32,7 @@ export class BruteForceGuard implements NestInterceptor {
 
   constructor(private redisService: RedisService) {}
 
-  async intercept(
-    context: ExecutionContext,
-    next: CallHandler,
-  ): Promise<Observable<unknown>> {
+  async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>> {
     const request = context.switchToHttp().getRequest<Request>();
     const ip = getClientIp(request);
     const path = request.route?.path || request.url;
@@ -99,5 +96,4 @@ export class BruteForceGuard implements NestInterceptor {
       await this.redisService.set(blockKey, '1', this.BLOCK_DURATION_SEC);
     }
   }
-
 }

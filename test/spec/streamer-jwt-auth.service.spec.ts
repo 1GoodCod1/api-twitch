@@ -3,6 +3,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { StreamerJwtAuthService } from '../../src/auth/streamer-jwt-auth.service.js';
 import { StreamersService } from '../../src/streamers/streamers.service.js';
+import { ConfigService } from '@nestjs/config';
+import { TwitchService } from '../../src/twitch/twitch.service.js';
+import { StreamerAssistantService } from '../../src/auth/streamer-assistant.service.js';
+import { FULL_ASSISTANT_PERMISSIONS } from '../../src/auth/types/streamer-access-jwt.types.js';
 import { Streamer, StreamerRole } from '@prisma/client';
 
 describe('StreamerJwtAuthService', () => {
@@ -23,6 +27,12 @@ describe('StreamerJwtAuthService', () => {
     tokenExpiresAt: new Date(),
     role: StreamerRole.STREAMER,
     isActive: true,
+    botEnabled: false,
+    botWatchtime: true,
+    botStreak: true,
+    botCommands: true,
+    blocklistShare: false,
+    networkBlockMin: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -45,6 +55,18 @@ describe('StreamerJwtAuthService', () => {
         StreamerJwtAuthService,
         { provide: JwtService, useValue: mockJwt },
         { provide: StreamersService, useValue: mockStreamers },
+        { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue(undefined) } },
+        {
+          provide: TwitchService,
+          useValue: {
+            getBroadcasterTypeByHelixUserId: jest.fn().mockResolvedValue('affiliate'),
+            isNonAffiliateAllowedByBroadcastActivity: jest.fn().mockResolvedValue(true),
+          },
+        },
+        {
+          provide: StreamerAssistantService,
+          useValue: { getRawForStreamer: jest.fn(), toSessionActor: jest.fn() },
+        },
       ],
     }).compile();
 
@@ -57,10 +79,12 @@ describe('StreamerJwtAuthService', () => {
 
   describe('login', () => {
     it('возвращает access_token и данные стримера', async () => {
-      const result = await service.login(mockStreamer);
+      const result = service.login(mockStreamer);
 
       expect(result).toEqual({
         access_token: 'jwt-token-123',
+        refresh_token: 'jwt-token-123',
+        jti: expect.any(String),
         streamer: {
           id: mockStreamer.id,
           twitchChannelId: mockStreamer.twitchChannelId,
@@ -70,6 +94,9 @@ describe('StreamerJwtAuthService', () => {
           profileImageUrl: undefined,
           displayName: mockStreamer.twitchChannelName ?? undefined,
           role: 'STREAMER',
+          accessRole: 'OWNER',
+          actor: null,
+          permissions: { ...FULL_ASSISTANT_PERMISSIONS },
         },
       });
       expect(jwtService.sign).toHaveBeenCalledWith(
@@ -80,14 +107,16 @@ describe('StreamerJwtAuthService', () => {
           role: 'STREAMER',
           jti: expect.any(String),
         }),
+        expect.anything(),
       );
     });
 
     it('использует переданный sessionId в jti', async () => {
-      await service.login(mockStreamer, 'custom-session-id');
+      service.login(mockStreamer, 'custom-session-id');
 
       expect(jwtService.sign).toHaveBeenCalledWith(
         expect.objectContaining({ jti: 'custom-session-id' }),
+        expect.anything(),
       );
     });
   });

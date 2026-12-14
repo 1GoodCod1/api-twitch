@@ -22,6 +22,8 @@ export interface StreamerChatMessagePayload {
   eligible?: boolean;
   rejectionReason?: string;
   alreadyParticipated?: boolean;
+  /** Не прошёл правила: причина по каждому розыгрышу */
+  rejections?: Array<{ giveawayId: string; reason: string }>;
   giveawayId?: string;
   userColor?: string;
   badges?: Array<{ name: string; version: string }>;

@@ -141,8 +141,6 @@ describe('Giveaways (e2e)', () => {
   });
 
   describe('GET /giveaways и start', () => {
-    let giveawayId: string;
-
     it('GET /giveaways возвращает список', () => {
       return auth()
         .get('/giveaways')
@@ -150,9 +148,6 @@ describe('Giveaways (e2e)', () => {
         .expect((res: Response) => {
           const list = res.body as unknown[];
           expect(Array.isArray(list)).toBe(true);
-          if (list.length > 0) {
-            giveawayId = (list[0] as Record<string, unknown>).id as string;
-          }
         });
     });
 

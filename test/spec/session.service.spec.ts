@@ -2,7 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { SessionService } from '../../src/auth/services/session.service.js';
 import { RedisService } from '../../src/redis/redis.service.js';
-import { SessionValidationService, SecurityLevel } from '../../src/auth/services/session-validation.service.js';
+import {
+  SessionValidationService,
+  SecurityLevel,
+} from '../../src/auth/services/session-validation.service.js';
 import type { SessionFingerprint, ActiveSession } from '../../src/auth/services/session.service.js';
 
 describe('SessionService', () => {
@@ -116,11 +119,7 @@ describe('SessionService', () => {
         riskScore: 0,
       });
 
-      const result = await service.validateSession(
-        'sess-123',
-        '192.168.1.100',
-        'Chrome/120',
-      );
+      const result = await service.validateSession('sess-123', '192.168.1.100', 'Chrome/120');
 
       expect(result.valid).toBe(true);
       expect(validationService.validateFingerprint).toHaveBeenCalledWith(
@@ -131,7 +130,7 @@ describe('SessionService', () => {
         }),
         '192.168.1.100',
         'Chrome/120',
-        SecurityLevel.MODERATE,
+        SecurityLevel.RELAXED,
       );
       expect(redisService.set).toHaveBeenCalled();
     });
@@ -152,7 +151,7 @@ describe('SessionService', () => {
       expect(redisService.set).not.toHaveBeenCalled();
     });
 
-    it('updates fingerprint IP when riskScore < 20 (same subnet)', async () => {
+    it('keeps the stored fingerprint IP when the IP changes within the subnet', async () => {
       const sessionWithFingerprint = {
         ...mockSession,
         fingerprint: { ...mockSession.fingerprint },
@@ -165,18 +164,13 @@ describe('SessionService', () => {
         riskScore: 10,
       });
 
-      const result = await service.validateSession(
-        'sess-123',
-        '192.168.1.150',
-        'Chrome/120',
-      );
+      const result = await service.validateSession('sess-123', '192.168.1.150', 'Chrome/120');
 
       expect(result.valid).toBe(true);
-      expect(redisService.set).toHaveBeenCalledWith(
-        'session:sess-123',
-        expect.stringContaining('192.168.1.150'),
-        7 * 24 * 60 * 60,
-      );
+      // IP в отпечатке не перезаписываем: украденная cookie не должна «переезжать» на новый адрес
+      const saved = JSON.parse((redisService.set as jest.Mock).mock.calls[0][1] as string);
+      expect(saved.fingerprint.ip).toBe('192.168.1.100');
+      expect(saved.fingerprint.lastUsedAt).toBeDefined();
     });
   });
 

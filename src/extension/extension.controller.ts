@@ -75,10 +75,7 @@ export class ExtensionController {
 
   @Post('streamer/notes')
   @UseGuards(RequireBroadcasterGuard)
-  async createWinnerNote(
-    @ExtensionUser() user: ExtensionJwtPayload,
-    @Body() body: CreateNoteDto,
-  ) {
+  async createWinnerNote(@ExtensionUser() user: ExtensionJwtPayload, @Body() body: CreateNoteDto) {
     const streamer = await this.extensionService.findStreamerByChannelId(user.channel_id);
     if (!streamer) throw new NotFoundException('Streamer not registered');
     const note = await this.streamerService.createWinnerNote(streamer.id, body.winnerId, body.note);
@@ -87,7 +84,10 @@ export class ExtensionController {
 
   @Get('streamer/winner-history')
   @UseGuards(RequireBroadcasterGuard)
-  async winnerHistory(@ExtensionUser() user: ExtensionJwtPayload, @Query('limit') limitRaw?: string) {
+  async winnerHistory(
+    @ExtensionUser() user: ExtensionJwtPayload,
+    @Query('limit') limitRaw?: string,
+  ) {
     const streamer = await this.extensionService.findStreamerByChannelId(user.channel_id);
     if (!streamer) throw new NotFoundException('Streamer not registered');
     const parsed = limitRaw ? Number.parseInt(limitRaw, 10) : 20;
@@ -98,10 +98,7 @@ export class ExtensionController {
 
   @Post('streamer/giveaway/start')
   @UseGuards(RequireBroadcasterGuard)
-  async startGiveaway(
-    @ExtensionUser() user: ExtensionJwtPayload,
-    @Body() body: StartGiveawayDto,
-  ) {
+  async startGiveaway(@ExtensionUser() user: ExtensionJwtPayload, @Body() body: StartGiveawayDto) {
     const streamer = await this.extensionService.findStreamerByChannelId(user.channel_id);
     if (!streamer) throw new NotFoundException('Streamer not registered — complete OAuth first');
     const giveaway = await this.streamerService.startGiveaway(streamer.id, user.channel_id, body);
@@ -117,7 +114,11 @@ export class ExtensionController {
   ) {
     const streamer = await this.extensionService.findStreamerByChannelId(user.channel_id);
     if (!streamer) throw new NotFoundException('Streamer not registered');
-    const giveaway = await this.streamerService.extendGiveaway(streamer.id, giveawayId, body.additionalMinutes);
+    const giveaway = await this.streamerService.extendGiveaway(
+      streamer.id,
+      giveawayId,
+      body.additionalMinutes,
+    );
     return { giveaway };
   }
 
@@ -164,10 +165,7 @@ export class ExtensionController {
 
   @Get('viewer/state')
   async viewerState(@ExtensionUser() user: ExtensionJwtPayload) {
-    const state = await this.viewerService.getViewerState(
-      user.channel_id,
-      user.user_id ?? null,
-    );
+    const state = await this.viewerService.getViewerState(user.channel_id, user.user_id ?? null);
     return { state: { ...state, extensionRole: user.role } };
   }
 

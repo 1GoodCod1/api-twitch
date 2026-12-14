@@ -71,7 +71,10 @@ export class ChatMessageArchiveService {
     this.chatMessageBuffer.push(row);
     if (this.chatMessageBuffer.length >= CHAT_MESSAGE_BATCH_MAX) {
       void this.flushChatMessageBuffer().catch((err) =>
-        this.logger.error('flushChatMessageBuffer error', err instanceof Error ? err.stack : String(err)),
+        this.logger.error(
+          'flushChatMessageBuffer error',
+          err instanceof Error ? err.stack : String(err),
+        ),
       );
     }
   }
@@ -92,7 +95,10 @@ export class ChatMessageArchiveService {
         })),
       });
     } catch (err) {
-      this.logger.error('flushChatMessageBuffer error', err instanceof Error ? err.stack : String(err));
+      this.logger.error(
+        'flushChatMessageBuffer error',
+        err instanceof Error ? err.stack : String(err),
+      );
       this.chatMessageBuffer.push(...batch);
     }
   }

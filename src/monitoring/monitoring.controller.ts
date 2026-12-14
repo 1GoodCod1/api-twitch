@@ -72,7 +72,7 @@ export class MonitoringController {
   @Get('health')
   async getHealth() {
     const lastMetrics = this.metricsService.getLastMetrics();
-    
+
     if (!lastMetrics) {
       return {
         success: true,
@@ -116,9 +116,21 @@ function formatPrometheusMetrics(m: GiveawayMetrics): string {
   g('giveaway_chat_queue_active', 'Chat messages queue active jobs', m.chatQueueActive);
   g('giveaway_chat_queue_delayed', 'Chat messages queue delayed jobs', m.chatQueueDelayed);
   g('giveaway_chat_queue_failed', 'Chat messages queue failed jobs', m.chatQueueFailed);
-  g('giveaway_participant_buffer_size', 'Participant DB write buffer size', m.participantBufferSize);
-  g('giveaway_message_processing_rate', 'Chat messages processed per second', m.messageProcessingRate);
-  g('giveaway_participant_registration_rate', 'Participants registered per second', m.participantRegistrationRate);
+  g(
+    'giveaway_participant_buffer_size',
+    'Participant DB write buffer size',
+    m.participantBufferSize,
+  );
+  g(
+    'giveaway_message_processing_rate',
+    'Chat messages processed per second',
+    m.messageProcessingRate,
+  );
+  g(
+    'giveaway_participant_registration_rate',
+    'Participants registered per second',
+    m.participantRegistrationRate,
+  );
   g('giveaway_redis_memory_bytes', 'Redis used_memory in bytes', m.redisMemoryUsed);
   g('giveaway_redis_connected_clients', 'Redis connected clients', m.redisConnectedClients);
 

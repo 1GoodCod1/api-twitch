@@ -3,7 +3,21 @@ import { ConfigService } from '@nestjs/config';
 import jwt from 'jsonwebtoken';
 
 export type PubSubEvent =
-  | { type: 'giveaway_started'; giveaway: { id: string; title: string; participantsCount: number; durationSeconds: number; startedAt: string; endsAt: string; status?: 'ACTIVE' | 'ENDED'; currentWinner?: unknown }; joinCommand: string; entryMode?: 'keyword' | 'any_message' }
+  | {
+      type: 'giveaway_started';
+      giveaway: {
+        id: string;
+        title: string;
+        participantsCount: number;
+        durationSeconds: number;
+        startedAt: string;
+        endsAt: string;
+        status?: 'ACTIVE' | 'ENDED';
+        currentWinner?: unknown;
+      };
+      joinCommand: string;
+      entryMode?: 'keyword' | 'any_message';
+    }
   /** `userId` оставлен для обратной совместимости со старыми клиентами; новые читают `userIds[]`. */
   | { type: 'participant_added'; count: number; userId?: string; userIds?: string[] }
   | { type: 'giveaway_ended'; winnerId: string; winnerDisplayName: string }
@@ -161,7 +175,9 @@ export class ExtensionPubSubService implements OnModuleDestroy {
   private async sendBroadcast(channelId: string, event: PubSubEvent): Promise<void> {
     const message = JSON.stringify(event);
     if (message.length > 5120) {
-      this.logger.warn(`PubSub message too large (${message.length} bytes) for channel ${channelId}`);
+      this.logger.warn(
+        `PubSub message too large (${message.length} bytes) for channel ${channelId}`,
+      );
       return;
     }
 

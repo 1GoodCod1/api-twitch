@@ -37,11 +37,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit() {
     try {
-      await Promise.all([
-        this.client.ping(),
-        this.subscriber.ping(),
-        this.publisher.ping(),
-      ]);
+      await Promise.all([this.client.ping(), this.subscriber.ping(), this.publisher.ping()]);
 
       // Загружаем и регистрируем Lua-скрипты
       await this.luaScriptLoader.registerScripts(this.client);
@@ -55,11 +51,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy() {
     this.channelCallbacks.clear();
-    await Promise.all([
-      this.client.quit(),
-      this.subscriber.quit(),
-      this.publisher.quit(),
-    ]);
+    await Promise.all([this.client.quit(), this.subscriber.quit(), this.publisher.quit()]);
   }
 
   getClient(): Redis {
@@ -197,7 +189,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
- 
   async getbit(key: string, offset: number): Promise<number> {
     return this.client.getbit(key, offset);
   }
@@ -240,7 +231,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   /**
    * Атомарно проверяет и регистрирует участника в розыгрыше
    * Использует Lua-скрипт для предотвращения race conditions
-   * 
+   *
    * @returns 1 если успешно зарегистрирован, 0 если уже участвовал
    */
   async checkAndRegisterParticipant(
@@ -265,7 +256,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   /**
    * Атомарно проверяет и регистрирует участника в ДВУХ розыгрышах
    * Оптимизация для случая 2 активных розыгрышей на одном канале
-   * 
+   *
    * @returns [registered1, registered2] - по 1 если зарегистрирован, 0 если уже участвовал
    */
   async checkAndRegisterParticipantDual(
@@ -290,14 +281,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     const result = await this.evalScript(
       'check-and-register-dual',
       [bitmapKey1, setKey1, countKey1, bitmapKey2, setKey2, countKey2],
-      [
-        bitOffset1,
-        twitchUserId,
-        isEligible1 ? '1' : '0',
-        ttl,
-        bitOffset2,
-        isEligible2 ? '1' : '0',
-      ],
+      [bitOffset1, twitchUserId, isEligible1 ? '1' : '0', ttl, bitOffset2, isEligible2 ? '1' : '0'],
     );
 
     return result as [number, number];
@@ -305,7 +289,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Быстрая проверка участия через bitmap (без регистрации)
-   * 
+   *
    * @returns true если уже участвовал, false если нет
    */
   async hasParticipatedBitmap(giveawayId: string, bitOffset: number): Promise<boolean> {

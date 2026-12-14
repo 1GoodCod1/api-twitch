@@ -29,8 +29,7 @@ export class ChannelPointsRedemptionService {
     const broadcasterId = event.broadcaster_user_id;
     const rewardId = event.reward?.id;
     const twitchUserId = event.user_id;
-    const username =
-      (event.user_login || event.user_name || 'viewer').trim() || 'viewer';
+    const username = (event.user_login || event.user_name || 'viewer').trim() || 'viewer';
     const cost = Math.max(1, Math.floor(Number(event.reward?.cost) || 1));
 
     if (!broadcasterId || !rewardId || !twitchUserId) {
@@ -76,7 +75,9 @@ export class ChannelPointsRedemptionService {
     const streamer = matched[0]?.streamer;
     if (streamer && event.id && event.reward?.id) {
       await this.fulfillRedemption(streamer.id, event).catch((err: unknown) =>
-        this.logger.warn(`fulfill redemption failed: ${err instanceof Error ? err.message : String(err)}`),
+        this.logger.warn(
+          `fulfill redemption failed: ${err instanceof Error ? err.message : String(err)}`,
+        ),
       );
     }
   }
@@ -151,7 +152,9 @@ export class ChannelPointsRedemptionService {
         },
       });
     } catch (err: unknown) {
-      this.logger.warn(`participant create failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `participant create failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
       return;
     }
 
@@ -204,7 +207,10 @@ export class ChannelPointsRedemptionService {
     }
   }
 
-  private async fulfillRedemption(streamerId: string, event: ChannelPointsRedemptionEventV1): Promise<void> {
+  private async fulfillRedemption(
+    streamerId: string,
+    event: ChannelPointsRedemptionEventV1,
+  ): Promise<void> {
     const redemptionId = event.id;
     const rewardId = event.reward?.id;
     const broadcasterId = event.broadcaster_user_id;
@@ -224,15 +230,18 @@ export class ChannelPointsRedemptionService {
       broadcaster_id: broadcasterId,
       reward_id: rewardId,
     });
-    const res = await fetch(`https://api.twitch.tv/helix/channel_points/custom_redemptions?${params}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Client-Id': clientId,
-        'Content-Type': 'application/json',
+    const res = await fetch(
+      `https://api.twitch.tv/helix/channel_points/custom_redemptions?${params}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Client-Id': clientId,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status: 'FULFILLED' }),
       },
-      body: JSON.stringify({ status: 'FULFILLED' }),
-    });
+    );
 
     if (!res.ok) {
       const text = await res.text();

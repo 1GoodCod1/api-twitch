@@ -11,7 +11,6 @@ import type { ChatMessageEvent } from './twitch-chat.service.js';
 import { EventSubWsListener } from '@twurple/eventsub-ws';
 import { ApiClient } from '@twurple/api';
 import type { AppTokenAuthProvider } from '@twurple/auth';
-import { PUBG_KEYS, PUBG_MEMBER_SEP, PUBG_REDIS_CHANNELS } from '../public-giveaway/public-giveaway.constants.js';
 import { PublicGiveawayRuntimeService } from '../public-giveaway/public-giveaway-runtime.service.js';
 import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
 import { GiveawayChatRuntimeService } from './giveaway-chat-runtime.service.js';
@@ -90,11 +89,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     if (!rawParts.length) {
       return undefined;
     }
-    if (
-      rawParts.length === 1 &&
-      rawParts[0].type === 'text' &&
-      rawParts[0].text === fullText
-    ) {
+    if (rawParts.length === 1 && rawParts[0].type === 'text' && rawParts[0].text === fullText) {
       return undefined;
     }
     return rawParts.map((p): ChatMessagePart => {
@@ -148,7 +143,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       // Обработчик сообщений
       this.chatClient.onMessage((channel, user, text, msg) => {
         const channelLogin = channel.toLowerCase().replace('#', '');
-        let channelId = this.loginToChannelId.get(channelLogin) || (msg as any)?.channelId;
+        const channelId = this.loginToChannelId.get(channelLogin) || (msg as any)?.channelId;
         if (channelId && !this.loginToChannelId.has(channelLogin)) {
           this.loginToChannelId.set(channelLogin, channelId);
         }
@@ -156,7 +151,10 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         const trimmedText = text.trim();
         const userInfo = msg.userInfo;
         const username = userInfo.displayName || userInfo.userName;
-        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({ name, version }));
+        const badges = Array.from(userInfo.badges.entries()).map(([name, version]) => ({
+          name,
+          version,
+        }));
 
         const event: ChatMessageEvent = {
           userId: userInfo.userId,
@@ -187,9 +185,9 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         );
         event.messageParts = messageParts;
 
-        this.chatQueue.add(event, { removeOnComplete: true, removeOnFail: 100 }).catch((err: unknown) =>
-          this.logger.warn('chat queue add error', err)
-        );
+        this.chatQueue
+          .add(event, { removeOnComplete: true, removeOnFail: 100 })
+          .catch((err: unknown) => this.logger.warn('chat queue add error', err));
       });
 
       // Обработчик подключения
@@ -208,7 +206,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
       this.chatClient.connect();
       if (!this.isAppTokenAuth) {
-        await this.initEventSub(clientId, clientSecret);
+        await this.initEventSub();
       } else {
         this.logger.warn(
           'EventSub WebSocket пропущен: используется только client credentials. ' +
@@ -245,7 +243,10 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
             this.loginToChannelId.set(login, meta.channelId);
             void this.joinChannel(login);
           } else if (event === 'pubg-winner-selected') {
-            const login = (channelLogin || meta?.channelLogin) ? String(channelLogin || meta?.channelLogin).toLowerCase() : undefined;
+            const login =
+              channelLogin || meta?.channelLogin
+                ? String(channelLogin || meta?.channelLogin).toLowerCase()
+                : undefined;
             if (login) {
               if (channelId) this.loginToChannelId.set(login, channelId);
               void this.joinChannel(login);
@@ -256,23 +257,22 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         }
       };
       await this.redisService.subscribe('pubg:events', this.pubgEventsCallback);
-
-
     } catch (error) {
       this.logger.error('Failed to initialize Twitch Chat:', error);
     }
   }
 
-
   private async joinChannel(channel: string): Promise<void> {
     const normalizedChannel = channel.toLowerCase();
-    
+
     if (this.joinedChannels.has(normalizedChannel)) {
       return;
     }
 
     if (this.joinedChannels.size >= this.MAX_CHANNELS) {
-      this.logger.warn(`Cannot join #${normalizedChannel}: maximum channels limit reached (${this.MAX_CHANNELS})`);
+      this.logger.warn(
+        `Cannot join #${normalizedChannel}: maximum channels limit reached (${this.MAX_CHANNELS})`,
+      );
       return;
     }
 
@@ -285,7 +285,9 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       await this.chatClient.join(normalizedChannel);
       this.joinedChannels.add(normalizedChannel);
       this.prom.setIrcJoinedChannels(this.joinedChannels.size);
-      this.logger.log(`Joined #${normalizedChannel} (${this.joinedChannels.size}/${this.MAX_CHANNELS})`);
+      this.logger.log(
+        `Joined #${normalizedChannel} (${this.joinedChannels.size}/${this.MAX_CHANNELS})`,
+      );
 
       const channelId = this.loginToChannelId.get(normalizedChannel);
       if (channelId) {
@@ -336,7 +338,7 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
         where: { status: 'ACTIVE' },
         include: { streamer: true },
       });
-      
+
       for (const g of active) {
         const login = (g.streamer.twitchUsername || '').toLowerCase();
         if (!login) continue;
@@ -358,10 +360,10 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
     this.streamEventSubChannels.clear();
   }
 
-  private async initEventSub(clientId: string, clientSecret: string): Promise<void> {
+  private async initEventSub(): Promise<void> {
     try {
-      const apiClient = new ApiClient({ 
-        authProvider: this.authProvider!
+      const apiClient = new ApiClient({
+        authProvider: this.authProvider!,
       });
 
       this.eventSubListener = new EventSubWsListener({ apiClient });
@@ -392,14 +394,18 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
 
         if (this.isAppTokenAuth) {
           if (!this.eventSubSkippedLogged) {
-            this.logger.warn('EventSub follow/sub/bits subscriptions skipped: user access token required.');
+            this.logger.warn(
+              'EventSub follow/sub/bits subscriptions skipped: user access token required.',
+            );
             this.eventSubSkippedLogged = true;
           }
           continue;
         }
 
         this.eventSubListener?.onChannelFollow(channelId, channelId, (event) => {
-          this.logger.log(`New follower: ${event.userDisplayName} -> ${event.broadcasterDisplayName}`);
+          this.logger.log(
+            `New follower: ${event.userDisplayName} -> ${event.broadcasterDisplayName}`,
+          );
         });
 
         this.eventSubListener?.onChannelSubscription(channelId, (event) => {
@@ -420,14 +426,14 @@ export class TwitchIrcService implements OnModuleInit, OnModuleDestroy {
       await this.redisService.unsubscribe('giveaway:events', this.giveawayEventsCallback);
       this.giveawayEventsCallback = undefined;
     }
-    
+
     this.cleanup();
-    
+
     if (this.eventSubListener) {
       this.eventSubListener.stop();
       this.eventSubListener = null;
     }
-    
+
     if (this.chatClient) {
       this.chatClient.quit();
       this.chatClient = null;

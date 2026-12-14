@@ -71,7 +71,7 @@ async function bootstrap(): Promise<void> {
 }
 
 bootstrap().catch((err: unknown) => {
-  const msg = err instanceof Error ? err.stack ?? err.message : String(err);
+  const msg = err instanceof Error ? (err.stack ?? err.message) : String(err);
   bootstrapLogger.error(`Failed to start application: ${msg}`);
   process.exit(1);
 });

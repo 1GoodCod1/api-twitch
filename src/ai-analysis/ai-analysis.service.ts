@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
-import { AIAnalysis, AIRecommendation, Prisma, type ChatMessage } from '@prisma/client';
+import { AIAnalysis, AIRecommendation, Prisma } from '@prisma/client';
 
 export interface SuspiciousFactor {
   type: string;
@@ -24,7 +24,7 @@ export class AiAnalysisService {
 
   async analyzeUser(userId: string, winnerId?: string): Promise<AnalysisResult> {
     const cacheKey = winnerId ? `ai:analysis:${userId}:${winnerId}` : `ai:analysis:${userId}`;
-    
+
     try {
       const cached = await this.redisService.get(cacheKey);
       if (cached) {
@@ -89,8 +89,9 @@ export class AiAnalysisService {
 
       // Only check timing if we have valid data
       if (messageTimings.length > 0) {
-        const avgTiming = messageTimings.reduce((a: number, b: number) => a + b, 0) / messageTimings.length;
-        
+        const avgTiming =
+          messageTimings.reduce((a: number, b: number) => a + b, 0) / messageTimings.length;
+
         // Check for suspicious timing (messages sent too quickly, every 5 seconds or less)
         if (avgTiming < 5000 && messagesCount > 5) {
           suspiciousFactors.push({
@@ -104,9 +105,10 @@ export class AiAnalysisService {
     }
 
     // Account age analysis
-    const accountAge = user.createdAt ? 
-      Math.floor((Date.now() - user.createdAt.getTime()) / (1000 * 60 * 60 * 24)) : 0;
-    
+    const accountAge = user.createdAt
+      ? Math.floor((Date.now() - user.createdAt.getTime()) / (1000 * 60 * 60 * 24))
+      : 0;
+
     if (accountAge < 7) {
       suspiciousFactors.push({
         type: 'new_account',

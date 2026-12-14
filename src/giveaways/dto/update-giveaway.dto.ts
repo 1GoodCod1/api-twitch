@@ -1,4 +1,13 @@
-import { IsString, IsOptional, IsInt, Min, Max, IsEnum, IsObject, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsInt,
+  Min,
+  Max,
+  IsEnum,
+  IsObject,
+  MaxLength,
+} from 'class-validator';
 import { GiveawayStatus, GiveawayType, Prisma } from '@prisma/client';
 import { GiveawayRulesDto } from './create-giveaway.dto.js';
 import { Transform } from 'class-transformer';

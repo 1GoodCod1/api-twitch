@@ -1,4 +1,14 @@
-import { IsString, IsOptional, IsInt, Min, Max, IsEnum, IsObject, IsBoolean, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsInt,
+  Min,
+  Max,
+  IsEnum,
+  IsObject,
+  IsBoolean,
+  MaxLength,
+} from 'class-validator';
 import { Transform } from 'class-transformer';
 import { GiveawayType, Prisma } from '@prisma/client';
 
@@ -30,6 +40,25 @@ export class GiveawayRulesDto {
   @IsInt()
   @Min(0)
   messagesMin?: number;
+
+  /** Watchtime: зритель в чате канала не меньше N минут (от первого сообщения, до 30 дней). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(43200)
+  watchtimeMin?: number;
+
+  /** Кулдаун победителя в часах: кто выигрывал на канале за это время — не участвует. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(8760)
+  cooldownHours?: number;
+
+  /** Только кто ни разу не выигрывал на этом канале (розыгрыши и раздачи) */
+  @IsOptional()
+  @IsBoolean()
+  neverWonOnly?: boolean;
 }
 
 export class CreateGiveawayDto {

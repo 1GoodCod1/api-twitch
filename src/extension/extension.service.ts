@@ -24,9 +24,15 @@ export class ExtensionService {
     const cacheKey = `ext:streamer:${channelId}`;
     const raw = await this.redis.get(cacheKey);
     if (raw) {
-      try { return JSON.parse(raw) as Streamer; } catch { /* fallthrough */ }
+      try {
+        return JSON.parse(raw) as Streamer;
+      } catch {
+        /* fallthrough */
+      }
     }
-    const streamer = await this.prisma.streamer.findUnique({ where: { twitchChannelId: channelId } });
+    const streamer = await this.prisma.streamer.findUnique({
+      where: { twitchChannelId: channelId },
+    });
     if (streamer) {
       void this.redis.set(cacheKey, JSON.stringify(streamer), STREAMER_CACHE_TTL);
     }

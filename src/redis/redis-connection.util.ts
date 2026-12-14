@@ -34,7 +34,6 @@ export function isSentinelMode(config: ConfigService): boolean {
   return !!config.get<string>('REDIS_SENTINELS')?.trim();
 }
 
-
 export async function probeSentinelOrFallback(logger?: {
   log: (m: string) => void;
   warn: (m: string) => void;
@@ -59,7 +58,7 @@ export async function probeSentinelOrFallback(logger?: {
     sentinelPassword: process.env.REDIS_SENTINEL_PASSWORD || password,
     lazyConnect: true,
     connectTimeout: 2500,
-    sentinelRetryStrategy: () => null, 
+    sentinelRetryStrategy: () => null,
     retryStrategy: () => null,
     maxRetriesPerRequest: 1,
   });

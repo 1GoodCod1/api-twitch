@@ -5,7 +5,9 @@ export class TwitchUsernameParamDto {
   @IsString()
   @MinLength(4, { message: 'Username must be at least 4 characters' })
   @MaxLength(25, { message: 'Username cannot exceed 25 characters' })
-  @Matches(/^[a-zA-Z0-9_]+$/, { message: 'Username can only contain letters, numbers, and underscores' })
+  @Matches(/^[a-zA-Z0-9_]+$/, {
+    message: 'Username can only contain letters, numbers, and underscores',
+  })
   @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
   username!: string;
 }

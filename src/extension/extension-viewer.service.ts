@@ -44,8 +44,14 @@ export class ExtensionViewerService {
     streamerFound: boolean;
     streamerId?: string;
     giveaway: null | {
-      id: string; title: string; participantsCount: number; durationSeconds: number;
-      startedAt: string; endsAt: string; status: 'ACTIVE' | 'ENDED'; winnersCount: number;
+      id: string;
+      title: string;
+      participantsCount: number;
+      durationSeconds: number;
+      startedAt: string;
+      endsAt: string;
+      status: 'ACTIVE' | 'ENDED';
+      winnersCount: number;
     };
     winners: { userId: string; displayName: string }[];
     status: 'idle' | 'active' | 'ended';
@@ -56,18 +62,35 @@ export class ExtensionViewerService {
     const cacheKey = this._viewerStateCacheKey(channelId);
     const raw = await this.redis.get(cacheKey);
     if (raw) {
-      try { return JSON.parse(raw); } catch { /* fallthrough */ }
+      try {
+        return JSON.parse(raw);
+      } catch {
+        /* fallthrough */
+      }
     }
 
-    const streamer = await this.prisma.streamer.findUnique({ where: { twitchChannelId: channelId } });
+    const streamer = await this.prisma.streamer.findUnique({
+      where: { twitchChannelId: channelId },
+    });
     if (!streamer) {
-      const result = { streamerFound: false, giveaway: null, winners: [], status: 'idle' as const, keyword: '!join', entryMode: 'keyword' as const, lastWinner: null };
+      const result = {
+        streamerFound: false,
+        giveaway: null,
+        winners: [],
+        status: 'idle' as const,
+        keyword: '!join',
+        entryMode: 'keyword' as const,
+        lastWinner: null,
+      };
       await this.redis.set(cacheKey, JSON.stringify(result), VIEWER_STATE_PUBLIC_TTL);
       return result;
     }
 
     const sessionGiveaway = await this.prisma.giveaway.findFirst({
-      where: { streamerId: streamer.id, status: { in: [GiveawayStatus.ACTIVE, GiveawayStatus.ENDED] } },
+      where: {
+        streamerId: streamer.id,
+        status: { in: [GiveawayStatus.ACTIVE, GiveawayStatus.ENDED] },
+      },
       orderBy: { startedAt: 'desc' },
     });
 
@@ -84,7 +107,9 @@ export class ExtensionViewerService {
         status: 'idle' as const,
         keyword: '!join',
         entryMode: 'keyword' as const,
-        lastWinner: lastWinnerRow ? { userId: lastWinnerRow.twitchUserId, displayName: lastWinnerRow.twitchUsername } : null,
+        lastWinner: lastWinnerRow
+          ? { userId: lastWinnerRow.twitchUserId, displayName: lastWinnerRow.twitchUsername }
+          : null,
       };
       await this.redis.set(cacheKey, JSON.stringify(result), VIEWER_STATE_PUBLIC_TTL);
       return result;
@@ -92,18 +117,24 @@ export class ExtensionViewerService {
 
     const settings = (sessionGiveaway.settings as Record<string, unknown> | null) ?? {};
     const entryMode = this.getEntryMode(settings);
-    const keyword = typeof settings.keyword === 'string' && settings.keyword.trim() ? settings.keyword.trim() : '!join';
+    const keyword =
+      typeof settings.keyword === 'string' && settings.keyword.trim()
+        ? settings.keyword.trim()
+        : '!join';
     const durationSeconds = sessionGiveaway.duration * 60;
-    const endsAt = sessionGiveaway.duration > 0 && sessionGiveaway.startedAt
-      ? new Date(sessionGiveaway.startedAt.getTime() + durationSeconds * 1000).toISOString()
-      : '';
+    const endsAt =
+      sessionGiveaway.duration > 0 && sessionGiveaway.startedAt
+        ? new Date(sessionGiveaway.startedAt.getTime() + durationSeconds * 1000).toISOString()
+        : '';
 
     const [participantsCount, wonRows] = await Promise.all([
       (async () => {
         const redisCount = await this.redis.get(`giveaway:count:eligible:${sessionGiveaway.id}`);
         return redisCount !== null
           ? Number(redisCount)
-          : this.prisma.participant.count({ where: { giveawayId: sessionGiveaway.id, isEligible: true } });
+          : this.prisma.participant.count({
+              where: { giveawayId: sessionGiveaway.id, isEligible: true },
+            });
       })(),
       this.prisma.winner.findMany({
         where: { giveawayId: sessionGiveaway.id, status: 'WON' },
@@ -118,7 +149,9 @@ export class ExtensionViewerService {
       durationSeconds,
       startedAt: sessionGiveaway.startedAt?.toISOString() ?? new Date().toISOString(),
       endsAt,
-      status: (sessionGiveaway.status === GiveawayStatus.ENDED ? 'ENDED' : 'ACTIVE') as 'ACTIVE' | 'ENDED',
+      status: (sessionGiveaway.status === GiveawayStatus.ENDED ? 'ENDED' : 'ACTIVE') as
+        | 'ACTIVE'
+        | 'ENDED',
       winnersCount: sessionGiveaway.winnersCount ?? 1,
     };
 
@@ -150,7 +183,9 @@ export class ExtensionViewerService {
         status: 'idle' as const,
         keyword: '!join',
         entryMode: 'keyword' as const,
-        lastWinner: lastWinnerRow ? { userId: lastWinnerRow.twitchUserId, displayName: lastWinnerRow.twitchUsername } : null,
+        lastWinner: lastWinnerRow
+          ? { userId: lastWinnerRow.twitchUserId, displayName: lastWinnerRow.twitchUsername }
+          : null,
       };
       await this.redis.set(cacheKey, JSON.stringify(result), VIEWER_STATE_PUBLIC_TTL);
       return result;
@@ -174,16 +209,36 @@ export class ExtensionViewerService {
     const pub = await this._getPublicChannelState(channelId);
 
     if (!pub.streamerFound) {
-      return { status: 'idle', giveaway: null, isParticipating: false, winner: null, isWinner: false, wasRerolledFromGiveaway: false, joinCommand: '!join', entryMode: 'keyword' };
+      return {
+        status: 'idle',
+        giveaway: null,
+        isParticipating: false,
+        winner: null,
+        isWinner: false,
+        wasRerolledFromGiveaway: false,
+        joinCommand: '!join',
+        entryMode: 'keyword',
+      };
     }
 
     if (pub.status === 'idle') {
-      return { status: 'idle', giveaway: null, isParticipating: false, winner: pub.lastWinner, isWinner: false, wasRerolledFromGiveaway: false, joinCommand: '!join', entryMode: 'keyword' };
+      return {
+        status: 'idle',
+        giveaway: null,
+        isParticipating: false,
+        winner: pub.lastWinner,
+        isWinner: false,
+        wasRerolledFromGiveaway: false,
+        joinCommand: '!join',
+        entryMode: 'keyword',
+      };
     }
 
     if (pub.status === 'ended' && pub.winners.length > 0) {
       const giveawayId = pub.giveaway!.id;
-      const myWin = userId ? pub.winners.find((w) => String(w.userId) === String(userId)) : undefined;
+      const myWin = userId
+        ? pub.winners.find((w) => String(w.userId) === String(userId))
+        : undefined;
 
       if (myWin) {
         const myRow = await this.prisma.winner.findFirst({
@@ -199,7 +254,10 @@ export class ExtensionViewerService {
           wasRerolledFromGiveaway: false,
           wonAt: myRow?.wonAt?.toISOString() ?? null,
           responseDeadline: myRow?.responseTimeout?.toISOString() ?? null,
-          hasClaimed: !!(myRow?.respondedAt || (myRow?.responseMessage && myRow.responseMessage.length > 0)),
+          hasClaimed: !!(
+            myRow?.respondedAt ||
+            (myRow?.responseMessage && myRow.responseMessage.length > 0)
+          ),
           joinCommand: pub.keyword,
           entryMode: pub.entryMode,
         };
@@ -263,11 +321,20 @@ export class ExtensionViewerService {
     const raw = await this.redis.get(this._ctxCacheKey(channelId));
     if (raw) {
       try {
-        return JSON.parse(raw) as { streamerId: string; encryptedToken: string; giveawayId: string; rules: GiveawayRule | null };
-      } catch { /* fallthrough to DB */ }
+        return JSON.parse(raw) as {
+          streamerId: string;
+          encryptedToken: string;
+          giveawayId: string;
+          rules: GiveawayRule | null;
+        };
+      } catch {
+        /* fallthrough to DB */
+      }
     }
 
-    const streamer = await this.prisma.streamer.findUnique({ where: { twitchChannelId: channelId } });
+    const streamer = await this.prisma.streamer.findUnique({
+      where: { twitchChannelId: channelId },
+    });
     if (!streamer?.accessToken) return null;
 
     const activeGiveaway = await this.prisma.giveaway.findFirst({
@@ -306,7 +373,10 @@ export class ExtensionViewerService {
 
   // ─── Join ─────────────────────────────────────────────────────────────────
 
-  async joinGiveaway(channelId: string, userId: string): Promise<{ count: number; alreadyJoined: boolean; eligible: boolean; reason?: string }> {
+  async joinGiveaway(
+    channelId: string,
+    userId: string,
+  ): Promise<{ count: number; alreadyJoined: boolean; eligible: boolean; reason?: string }> {
     // Atomic rate limit: SET NX EX — if key exists the request is a duplicate within 10s window.
     // Prevents JWT replay spam without setnx+expire race condition.
     const rateLimitKey = `ext:joinrl:${channelId}:${userId}`;
@@ -314,14 +384,19 @@ export class ExtensionViewerService {
     if (!acquired) {
       // Already attempted recently — return current state without re-processing
       const ctx = await this._getActiveContext(channelId);
-      if (!ctx) return { count: 0, alreadyJoined: false, eligible: false, reason: 'No active giveaway' };
-      const alreadyInSet = await this.redis.sismember(`giveaway:participants:${ctx.giveawayId}`, userId);
+      if (!ctx)
+        return { count: 0, alreadyJoined: false, eligible: false, reason: 'No active giveaway' };
+      const alreadyInSet = await this.redis.sismember(
+        `giveaway:participants:${ctx.giveawayId}`,
+        userId,
+      );
       const countRaw = await this.redis.get(`giveaway:count:eligible:${ctx.giveawayId}`);
       return { count: Number(countRaw ?? 0), alreadyJoined: alreadyInSet === 1, eligible: true };
     }
 
     const ctx = await this._getActiveContext(channelId);
-    if (!ctx) return { count: 0, alreadyJoined: false, eligible: false, reason: 'No active giveaway' };
+    if (!ctx)
+      return { count: 0, alreadyJoined: false, eligible: false, reason: 'No active giveaway' };
 
     const { giveawayId, encryptedToken, rules } = ctx;
 
@@ -333,9 +408,15 @@ export class ExtensionViewerService {
     }
 
     let accessToken = '';
-    try { accessToken = this.crypto.decrypt(encryptedToken); } catch { /* continue with empty token */ }
+    try {
+      accessToken = this.crypto.decrypt(encryptedToken);
+    } catch {
+      /* continue with empty token */
+    }
 
-    const twitchUsername = accessToken ? await this._getUsername(userId, accessToken) : `user_${userId}`;
+    const twitchUsername = accessToken
+      ? await this._getUsername(userId, accessToken)
+      : `user_${userId}`;
 
     let eligible = true;
     let rejectionReason: string | undefined;
@@ -385,7 +466,14 @@ export class ExtensionViewerService {
       });
       await this.prisma.participant.upsert({
         where: { giveawayId_twitchUserId: { giveawayId, twitchUserId } },
-        create: { giveawayId, twitchUserId, twitchUsername, isEligible, rejectionReason, userId: user.id },
+        create: {
+          giveawayId,
+          twitchUserId,
+          twitchUsername,
+          isEligible,
+          rejectionReason,
+          userId: user.id,
+        },
         update: {},
       });
     } catch (err) {

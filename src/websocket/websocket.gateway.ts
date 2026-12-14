@@ -9,8 +9,6 @@ import {
   OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { createAdapter } from '@socket.io/redis-adapter';
-import type { Redis } from 'ioredis';
 import { RedisService } from '../redis/redis.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from '../auth/auth.service.js';
@@ -58,11 +56,11 @@ export class WebsocketGateway
   server!: Server;
 
   private logger = new Logger(WebsocketGateway.name);
-  
+
   // Буфер для батчинга participant-joined событий
   private participantJoinedBuffer: Map<string, ParticipantJoinedPayload[]> = new Map();
   private participantBatchTimer: ReturnType<typeof setInterval> | null = null;
-  
+
   /** Сохраняем ссылки на колбэки Redis подписок для корректной отписки */
   private giveawayWildcardCallback?: (message: string) => void;
   private giveawayEventsCallback?: (message: string) => void;
@@ -75,7 +73,7 @@ export class WebsocketGateway
     private participantsService: ParticipantsService,
   ) {}
 
-  async afterInit(server: Server) {
+  async afterInit(_server: Server) {
     this.logger.log('WebSocket Gateway initialized');
     // Запускаем таймер для батчинга
     this.participantBatchTimer = setInterval(
@@ -90,16 +88,22 @@ export class WebsocketGateway
       this.participantBatchTimer = null;
     }
     this.flushParticipantJoinedBuffer();
-    
+
     if (this.giveawayWildcardCallback) {
-      await this.redisService.unsubscribe(GIVEAWAY_REDIS_CHANNELS.wildcard, this.giveawayWildcardCallback);
+      await this.redisService.unsubscribe(
+        GIVEAWAY_REDIS_CHANNELS.wildcard,
+        this.giveawayWildcardCallback,
+      );
       this.giveawayWildcardCallback = undefined;
     }
     if (this.giveawayEventsCallback) {
-      await this.redisService.unsubscribe(GIVEAWAY_REDIS_CHANNELS.events, this.giveawayEventsCallback);
+      await this.redisService.unsubscribe(
+        GIVEAWAY_REDIS_CHANNELS.events,
+        this.giveawayEventsCallback,
+      );
       this.giveawayEventsCallback = undefined;
     }
-    
+
     // Очищаем буфер
     this.participantJoinedBuffer.clear();
   }
@@ -111,7 +115,9 @@ export class WebsocketGateway
       .split(';')
       .map((s) => s.trim())
       .find((s) => s.startsWith(`${STREAMER_SESSION_COOKIE}=`));
-    return match ? decodeURIComponent(match.split('=')[1]?.trim() || '') : (client.handshake.auth?.token as string | undefined);
+    return match
+      ? decodeURIComponent(match.split('=')[1]?.trim() || '')
+      : (client.handshake.auth?.token as string | undefined);
   }
 
   async handleConnection(client: Socket) {
@@ -125,6 +131,7 @@ export class WebsocketGateway
       const payload = this.jwtService.verify(token);
       const streamer = await this.authService.validateJwtPayload(payload);
       (client as Socket & { data: { streamerId?: string } }).data = { streamerId: streamer.id };
+      client.join(`streamer:${streamer.id}`);
       this.logger.log(`Client connected: ${client.id} (streamer ${streamer.id})`);
     } catch {
       this.logger.warn(`Client ${client.id} invalid token`);
@@ -162,7 +169,8 @@ export class WebsocketGateway
     // Счётчики из Redis (+ fallback к БД): eligible — в пуле жеребьёвки, joined — все вошедшие.
     const eligible = await this.participantsService.getOrInitEligibleCount(data.giveawayId);
     const joined = await this.participantsService.getOrInitJoinedCount(data.giveawayId);
-    client.emit('participant-count', { count: eligible, eligible, joined });
+    const rejected = await this.participantsService.getRejectedCount(data.giveawayId);
+    client.emit('participant-count', { count: eligible, eligible, joined, rejected });
 
     // Последние N сообщений; статус Участвует/Не участвует — только по userId из этих сообщений (не все 50k участников)
     const TAKE_CHAT_HISTORY = 100;
@@ -237,7 +245,14 @@ export class WebsocketGateway
       giveawayIds.map(async (gid) => {
         const eligible = await this.participantsService.getOrInitEligibleCount(gid);
         const joined = await this.participantsService.getOrInitJoinedCount(gid);
-        client.emit('participant-count', { giveawayId: gid, count: eligible, eligible, joined });
+        const rejected = await this.participantsService.getRejectedCount(gid);
+        client.emit('participant-count', {
+          giveawayId: gid,
+          count: eligible,
+          eligible,
+          joined,
+          rejected,
+        });
       }),
     );
 
@@ -249,7 +264,13 @@ export class WebsocketGateway
             where: { giveawayId: gid },
             orderBy: { timestamp: 'desc' },
             take: TAKE_PER_GIVEAWAY,
-            select: { userId: true, twitchUsername: true, message: true, timestamp: true },
+            select: {
+              userId: true,
+              twitchUserId: true,
+              twitchUsername: true,
+              message: true,
+              timestamp: true,
+            },
           })
           .then((rows) => rows.map((r) => ({ ...r, giveawayId: gid }))),
       ),
@@ -257,6 +278,7 @@ export class WebsocketGateway
     const allRows: {
       giveawayId: string;
       userId: string;
+      twitchUserId: string;
       twitchUsername: string;
       message: string;
       timestamp: Date;
@@ -267,7 +289,7 @@ export class WebsocketGateway
     // Ключ по (userId, message, секунда): чтобы не дублировать при разных миллисекундах записи для разных розыгрышей.
     const dedupeKey = (m: { userId: string; message: string; timestamp: Date }) =>
       `${m.userId}\n${m.message}\n${Math.floor(new Date(m.timestamp).getTime() / 1000)}`;
-    const byKey = new Map<string, { row: typeof allRows[0]; giveawayIds: string[] }>();
+    const byKey = new Map<string, { row: (typeof allRows)[0]; giveawayIds: string[] }>();
     for (const m of allRows) {
       const key = dedupeKey(m);
       const existing = byKey.get(key);
@@ -295,17 +317,38 @@ export class WebsocketGateway
         participantsByGiveaway.get(p.giveawayId)?.set(p.userId, p.isEligible);
       }
     }
+    // Кто не прошёл правила — причина по каждому розыгрышу (иначе после перезагрузки она пропадала)
+    const twitchIds = [...new Set(uniqueMessages.map((u) => u.row.twitchUserId))];
+    const reasonsByGiveaway = new Map(
+      await Promise.all(
+        giveawayIds.map(
+          async (gid) =>
+            [gid, await this.participantsService.getRejectedReasons(gid, twitchIds)] as const,
+        ),
+      ),
+    );
     client.emit('chat-history', {
       messages: uniqueMessages.map(({ row, giveawayIds: gids }) => {
         const eligible = gids.some((gid) => participantsByGiveaway.get(gid)?.get(row.userId));
-        const alreadyParticipated = gids.some((gid) => participantsByGiveaway.get(gid)?.has(row.userId));
+        const alreadyParticipated = gids.some((gid) =>
+          participantsByGiveaway.get(gid)?.has(row.userId),
+        );
+        const rejections = alreadyParticipated
+          ? []
+          : giveawayIds
+              .map((gid) => ({
+                giveawayId: gid,
+                reason: reasonsByGiveaway.get(gid)?.get(row.twitchUserId),
+              }))
+              .filter((r): r is { giveawayId: string; reason: string } => !!r.reason);
         return {
           userId: row.userId,
           username: row.twitchUsername,
           message: row.message,
           timestamp: row.timestamp,
           alreadyParticipated,
-          eligible: alreadyParticipated ? eligible : undefined,
+          eligible: alreadyParticipated ? eligible : rejections.length ? false : undefined,
+          ...(rejections.length ? { rejections } : {}),
         };
       }),
     });
@@ -365,11 +408,16 @@ export class WebsocketGateway
 
   emitParticipantCount(
     giveawayId: string,
-    counts: { eligible: number; joined: number },
+    counts: { eligible: number; joined: number; rejected?: number },
     streamerId?: string,
   ) {
-    const { eligible, joined } = counts;
-    const body = { count: eligible, eligible, joined };
+    const { eligible, joined, rejected } = counts;
+    const body = {
+      count: eligible,
+      eligible,
+      joined,
+      ...(typeof rejected === 'number' ? { rejected } : {}),
+    };
     this.server.to(`giveaway:${giveawayId}`).emit('participant-count', body);
     if (streamerId) {
       this.server.to(`streamer:${streamerId}`).emit('participant-count', { giveawayId, ...body });
@@ -380,7 +428,11 @@ export class WebsocketGateway
     this.server.to(`giveaway:${giveawayId}`).emit('giveaway-started', giveaway);
   }
 
-  emitGiveawayEnded(giveawayId: string, giveaway: Giveaway | Record<string, unknown>, streamerId?: string) {
+  emitGiveawayEnded(
+    giveawayId: string,
+    giveaway: Giveaway | Record<string, unknown>,
+    streamerId?: string,
+  ) {
     this.server.to(`giveaway:${giveawayId}`).emit('giveaway-ended', giveaway);
     if (streamerId) {
       this.server.to(`streamer:${streamerId}`).emit('giveaway-ended', giveaway);
@@ -418,6 +470,14 @@ export class WebsocketGateway
         streamerId?: string;
       };
       const { event, giveawayId, payload } = data;
+      if (event === 'assistant-updated' && data.streamerId) {
+        this.server.to(`streamer:${data.streamerId}`).emit('assistant-updated', payload ?? {});
+        return;
+      }
+      if (event === 'deposits-updated' && data.streamerId) {
+        this.server.to(`streamer:${data.streamerId}`).emit('deposits-updated', payload ?? {});
+        return;
+      }
       if (!giveawayId) return;
 
       switch (event) {
@@ -425,15 +485,19 @@ export class WebsocketGateway
           this.emitParticipantJoined(giveawayId, payload as ParticipantJoinedPayload);
           break;
         case 'participant-count': {
-          const countPayload = payload as { count?: number; eligible?: number; joined?: number } | undefined;
-          const eligible = typeof countPayload?.eligible === 'number'
-            ? countPayload.eligible
-            : typeof countPayload?.count === 'number'
-              ? countPayload.count
-              : 0;
-          const joined =
-            typeof countPayload?.joined === 'number' ? countPayload.joined : eligible;
-          this.emitParticipantCount(giveawayId, { eligible, joined }, data.streamerId);
+          const countPayload = payload as
+            | { count?: number; eligible?: number; joined?: number; rejected?: number }
+            | undefined;
+          const eligible =
+            typeof countPayload?.eligible === 'number'
+              ? countPayload.eligible
+              : typeof countPayload?.count === 'number'
+                ? countPayload.count
+                : 0;
+          const joined = typeof countPayload?.joined === 'number' ? countPayload.joined : eligible;
+          const rejected =
+            typeof countPayload?.rejected === 'number' ? countPayload.rejected : undefined;
+          this.emitParticipantCount(giveawayId, { eligible, joined, rejected }, data.streamerId);
           break;
         }
         case 'chat-message-update': {
@@ -444,7 +508,13 @@ export class WebsocketGateway
           break;
         }
         case 'giveaway-started':
-          this.emitGiveawayStarted(giveawayId, (payload ?? {}) as Giveaway | Record<string, unknown>);
+          this.emitGiveawayStarted(
+            giveawayId,
+            (payload ?? {}) as Giveaway | Record<string, unknown>,
+          );
+          if (data.streamerId) {
+            this.server.to(`streamer:${data.streamerId}`).emit('giveaway-started', payload ?? {});
+          }
           break;
         case 'giveaway-ended':
           this.flushParticipantJoinedBufferForGiveaway(giveawayId);
@@ -469,7 +539,10 @@ export class WebsocketGateway
   async setupRedisSubscriptions() {
     this.giveawayWildcardCallback = (message: string) => this.handleRedisMessage(message);
     this.giveawayEventsCallback = (message: string) => this.handleRedisMessage(message);
-    await this.redisService.subscribe(GIVEAWAY_REDIS_CHANNELS.wildcard, this.giveawayWildcardCallback);
+    await this.redisService.subscribe(
+      GIVEAWAY_REDIS_CHANNELS.wildcard,
+      this.giveawayWildcardCallback,
+    );
     await this.redisService.subscribe(GIVEAWAY_REDIS_CHANNELS.events, this.giveawayEventsCallback);
   }
 

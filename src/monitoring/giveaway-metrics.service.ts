@@ -40,7 +40,7 @@ export interface GiveawayDetailedStats {
 @Injectable()
 export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
   private metricsTimer: ReturnType<typeof setInterval> | null = null;
-  private lastMetrics: GiveawayMetrics | null = null; 
+  private lastMetrics: GiveawayMetrics | null = null;
   private messageCount = 0;
   private participantCount = 0;
   private lastCounterReset = Date.now();
@@ -88,7 +88,7 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
 
       let redisMemoryUsed: number | undefined;
       let redisConnectedClients: number | undefined;
-      
+
       try {
         const redisInfo = await this.redisService.getClient().info('memory');
         const memoryMatch = redisInfo.match(/used_memory:(\d+)/);
@@ -219,9 +219,9 @@ export class GiveawayMetricsService implements OnModuleInit, OnModuleDestroy {
 
     console.log(
       `Metrics: ${metrics.messageProcessingRate.toFixed(0)} msg/sec, ` +
-      `${metrics.participantRegistrationRate.toFixed(0)} reg/sec, ` +
-      `Queue: ${metrics.chatQueueWaiting}, ` +
-      `Buffer: ${metrics.participantBufferSize}`,
+        `${metrics.participantRegistrationRate.toFixed(0)} reg/sec, ` +
+        `Queue: ${metrics.chatQueueWaiting}, ` +
+        `Buffer: ${metrics.participantBufferSize}`,
     );
   }
 

@@ -1,3 +1,4 @@
+import { RadarModule } from '../radar/radar.module.js';
 import { Module } from '@nestjs/common';
 import { GiveawaysService } from './giveaways.service.js';
 import { GiveawaysController } from './giveaways.controller.js';
@@ -19,6 +20,7 @@ import { ChannelPointsModule } from '../channel-points/channel-points.module.js'
     StreamersModule,
     RulesEngineModule,
     ChannelPointsModule,
+    RadarModule,
   ],
   controllers: [GiveawaysController],
   providers: [GiveawayTimerManager, GiveawaysService],

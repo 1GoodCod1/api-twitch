@@ -56,7 +56,10 @@ export class ExtensionOAuthService {
     const encRefresh = this.crypto.encrypt(opts.refreshToken);
 
     const adminIds = this.config.get<string>('ADMIN_TWITCH_IDS') ?? '';
-    const isAdmin = adminIds.split(',').map((s) => s.trim()).includes(opts.channelId);
+    const isAdmin = adminIds
+      .split(',')
+      .map((s) => s.trim())
+      .includes(opts.channelId);
     const role = isAdmin ? StreamerRole.ADMIN : StreamerRole.STREAMER;
 
     const existing = await this.streamers.findByTwitchChannelId(opts.channelId);
@@ -76,7 +79,9 @@ export class ExtensionOAuthService {
       return updated;
     }
 
-    const channelInfo = await this.twitch.getChannelInfo(opts.channelId, opts.accessToken).catch(() => null);
+    const channelInfo = await this.twitch
+      .getChannelInfo(opts.channelId, opts.accessToken)
+      .catch(() => null);
 
     const created = await this.streamers.create({
       twitchChannelId: opts.channelId,

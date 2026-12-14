@@ -35,7 +35,18 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
   }
 
   private async handle(raw: string): Promise<void> {
-    let data: { event?: string; giveawayId?: string; payload?: { count?: number; twitchUserId?: string; twitchUsername?: string; wonCount?: number; winnersCount?: number; isEligible?: boolean } };
+    let data: {
+      event?: string;
+      giveawayId?: string;
+      payload?: {
+        count?: number;
+        twitchUserId?: string;
+        twitchUsername?: string;
+        wonCount?: number;
+        winnersCount?: number;
+        isEligible?: boolean;
+      };
+    };
     try {
       data = JSON.parse(raw);
     } catch {
@@ -58,7 +69,9 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
       return;
     }
 
-    this.logger.log(`Got Redis event: ${data.event} for giveaway ${data.giveawayId}, count=${data.payload?.count}`);
+    this.logger.log(
+      `Got Redis event: ${data.event} for giveaway ${data.giveawayId}, count=${data.payload?.count}`,
+    );
 
     let channelId = this.channelCache.get(data.giveawayId);
     if (!channelId) {
@@ -79,13 +92,18 @@ export class ExtensionRedisListenerService implements OnModuleInit, OnModuleDest
     }
 
     if (data.event === 'participant-count' && typeof data.payload?.count === 'number') {
-      this.logger.log(`Broadcasting participant_added count=${data.payload.count} to channel ${channelId}`);
+      this.logger.log(
+        `Broadcasting participant_added count=${data.payload.count} to channel ${channelId}`,
+      );
       this.pubsub.broadcast(channelId, {
         type: 'participant_added',
         count: data.payload.count,
         userId: data.payload.twitchUserId,
       });
-    } else if (data.event === 'participant-joined' && typeof data.payload?.twitchUserId === 'string') {
+    } else if (
+      data.event === 'participant-joined' &&
+      typeof data.payload?.twitchUserId === 'string'
+    ) {
       const countRaw = await this.redis.get(`giveaway:count:eligible:${data.giveawayId}`);
       const count = countRaw !== null ? Number(countRaw) : 0;
       this.pubsub.broadcast(channelId, {

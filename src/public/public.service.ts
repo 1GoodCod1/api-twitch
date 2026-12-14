@@ -9,6 +9,7 @@ import type { TwitchChannelSearchHit } from '../websocket/websocket-events.types
 const STATS_CACHE_TTL_SEC = 120;
 const FOLLOWS_CACHE_TTL_SEC = 24 * 60 * 60; // 24 hours — follows change rarely and can be force-refreshed
 const USER_BY_LOGIN_CACHE_TTL_SEC = 3600; // 1 hour — channel id/login rarely changes
+const AVATAR_CACHE_TTL_SEC = 24 * 60 * 60; // аватарки для анимаций розыгрыша
 
 export interface TwitchUserStats {
   id: string;
@@ -51,6 +52,46 @@ export class PublicService {
     private cryptoService: CryptoService,
   ) {}
 
+  /** Значки чата Twitch с кэшем на 6 часов. */
+  async getChatBadges(channelId?: string): Promise<Record<string, string>> {
+    const key = `twitch:badges:${channelId ?? 'global'}`;
+    const cached = await this.redisService.get(key);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as Record<string, string>;
+      } catch {
+        /* ignore */
+      }
+    }
+    const map = await this.twitchService.getChatBadges(channelId);
+    if (Object.keys(map).length > 0)
+      await this.redisService.set(key, JSON.stringify(map), 6 * 60 * 60);
+    return map;
+  }
+
+  /** Аватарки по логинам с кэшем в Redis на сутки; пустая строка в кэше — «нет такого пользователя». */
+  async getAvatarsByLogins(logins: string[]): Promise<Record<string, string>> {
+    const unique = [
+      ...new Set(logins.map((l) => l.replace(/^@/, '').trim().toLowerCase()).filter(Boolean)),
+    ].slice(0, 100);
+    const result: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const login of unique) {
+      const cached = await this.redisService.get(`twitch:avatar:login:${login}`);
+      if (cached === null || cached === undefined) missing.push(login);
+      else if (cached) result[login] = cached;
+    }
+    if (missing.length > 0) {
+      const fetched = await this.twitchService.getAvatarsByLogins(missing);
+      for (const login of missing) {
+        const url = fetched[login] ?? '';
+        await this.redisService.set(`twitch:avatar:login:${login}`, url, AVATAR_CACHE_TTL_SEC);
+        if (url) result[login] = url;
+      }
+    }
+    return result;
+  }
+
   async findTwitchUserByUsername(username: string): Promise<HelixUserSummary> {
     const normalized = username.replace(/^@/, '').trim().toLowerCase();
     const cacheKey = `twitch:user:login:${normalized}`;
@@ -76,13 +117,20 @@ export class PublicService {
     return user;
   }
 
-  async getTwitchUserStats(twitchUserId: string, streamerChannelId?: string): Promise<TwitchUserStats> {
+  async getTwitchUserStats(
+    twitchUserId: string,
+    streamerChannelId?: string,
+  ): Promise<TwitchUserStats> {
     const cacheKey = `twitch:stats:${twitchUserId}:${streamerChannelId ?? 'global'}`;
     const versionKey = `twitch:stats-ver:${twitchUserId}`;
     const versionAtStart = (await this.redisService.get(versionKey)) ?? '0';
     const cached = await this.redisService.get(cacheKey);
     if (cached) {
-      try { return JSON.parse(cached) as TwitchUserStats; } catch { /* ignore */ }
+      try {
+        return JSON.parse(cached) as TwitchUserStats;
+      } catch {
+        /* ignore */
+      }
     }
 
     const appAccessToken = await this.getAppAccessToken();
@@ -183,13 +231,17 @@ export class PublicService {
         try {
           const arr = JSON.parse(followsCached) as unknown[];
           followingCount = arr.length;
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
       } else if (user.accessToken) {
         try {
           const plainToken = this.cryptoService.decrypt(user.accessToken);
           const follows = await this.twitchService.getFollowedChannels(twitchUserId, plainToken);
           followingCount = follows.length;
-        } catch { /* token expired or no scope — skip */ }
+        } catch {
+          /* token expired or no scope — skip */
+        }
       }
     }
 
@@ -218,7 +270,7 @@ export class PublicService {
     }
     return result;
   }
-    /**
+  /**
    * Обновляет токен пользователя или стримера через refresh_token и сохраняет новые токены в базу данных.
    */
   private async refreshUserTwitchToken(
@@ -312,10 +364,16 @@ export class PublicService {
 
     if (isExpiringSoon && encRefreshToken) {
       try {
-        const refreshedToken = await this.refreshUserTwitchToken(entityType, entityId, encRefreshToken);
+        const refreshedToken = await this.refreshUserTwitchToken(
+          entityType,
+          entityId,
+          encRefreshToken,
+        );
         return { token: refreshedToken, entityType, entityId, encRefreshToken };
       } catch (err) {
-        this.logger.warn(`Proactive token refresh failed for ${twitchUserId}: ${err instanceof Error ? err.message : String(err)}`);
+        this.logger.warn(
+          `Proactive token refresh failed for ${twitchUserId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
 
@@ -334,7 +392,9 @@ export class PublicService {
     try {
       await this.getTwitchUserFollows(twitchUserId, false);
     } catch (err) {
-      this.logger.warn(`warmupUserFollows failed for ${twitchUserId}: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `warmupUserFollows failed for ${twitchUserId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -356,17 +416,26 @@ export class PublicService {
           if (Array.isArray(parsed) && parsed.length > 0) {
             return parsed;
           }
-        } catch { /* ignore */ }
+        } catch {
+          /* ignore */
+        }
       }
     }
 
-    let authData = await this.getValidTwitchUserAccessToken(twitchUserId);
-    let follows: { channelId: string; channelLogin: string; channelName: string; followedAt: string }[];
+    const authData = await this.getValidTwitchUserAccessToken(twitchUserId);
+    let follows: {
+      channelId: string;
+      channelLogin: string;
+      channelName: string;
+      followedAt: string;
+    }[];
 
     try {
       follows = await this.twitchService.getFollowedChannels(twitchUserId, authData.token);
     } catch (firstErr) {
-      this.logger.warn(`Twitch getFollowedChannels failed for ${twitchUserId}: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`);
+      this.logger.warn(
+        `Twitch getFollowedChannels failed for ${twitchUserId}: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`,
+      );
 
       if (authData.encRefreshToken) {
         try {
@@ -378,14 +447,18 @@ export class PublicService {
           authData.token = freshToken;
           follows = await this.twitchService.getFollowedChannels(twitchUserId, freshToken);
         } catch (refreshErr) {
-          this.logger.error(`Token refresh and retry failed for ${twitchUserId}: ${refreshErr instanceof Error ? refreshErr.message : String(refreshErr)}`);
+          this.logger.error(
+            `Token refresh and retry failed for ${twitchUserId}: ${refreshErr instanceof Error ? refreshErr.message : String(refreshErr)}`,
+          );
 
           const fallback = await this.redisService.get(cacheKey);
           if (fallback) {
             try {
               const parsed = JSON.parse(fallback);
               if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-            } catch { /* ignore */ }
+            } catch {
+              /* ignore */
+            }
           }
           throw refreshErr;
         }
@@ -395,7 +468,9 @@ export class PublicService {
           try {
             const parsed = JSON.parse(fallback);
             if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-          } catch { /* ignore */ }
+          } catch {
+            /* ignore */
+          }
         }
         throw firstErr;
       }
@@ -441,13 +516,18 @@ export class PublicService {
     };
   }
 
-  async getStreamersLiveStatus(channelIds: string[]): Promise<Record<string, {
-    live: boolean;
-    title?: string;
-    viewerCount?: number;
-    gameName?: string;
-    startedAt?: string;
-  }>> {
+  async getStreamersLiveStatus(channelIds: string[]): Promise<
+    Record<
+      string,
+      {
+        live: boolean;
+        title?: string;
+        viewerCount?: number;
+        gameName?: string;
+        startedAt?: string;
+      }
+    >
+  > {
     return this.twitchService.getStreamsByUserIds(channelIds);
   }
 

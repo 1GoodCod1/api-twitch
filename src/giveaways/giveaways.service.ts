@@ -1,4 +1,13 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Logger, Optional } from '@nestjs/common';
+import { normalizeLuckMode } from '../fairness/luck-balance.util.js';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  OnModuleInit,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { ParticipantsService } from '../participants/participants.service.js';
@@ -10,7 +19,10 @@ import { FairnessService } from '../fairness/fairness.service.js';
 import { CreateGiveawayDto, GiveawayRulesDto } from './dto/create-giveaway.dto.js';
 import { UpdateGiveawayDto } from './dto/update-giveaway.dto.js';
 import { ChannelPointsEventSubService } from '../channel-points/channel-points-eventsub.service.js';
-import { normalizeEntryMode, readRewardIdFromSettings } from '../channel-points/channel-points.types.js';
+import {
+  normalizeEntryMode,
+  readRewardIdFromSettings,
+} from '../channel-points/channel-points.types.js';
 import { ExtendGiveawayDto } from './dto/extend-giveaway.dto.js';
 import { Giveaway, GiveawayRule, GiveawayStatus, Prisma } from '@prisma/client';
 
@@ -36,7 +48,9 @@ export class GiveawaysService implements OnModuleInit {
     );
     void this.redisService.subscribe('stream:offline', (twitchChannelId) => {
       void this.endAllActiveForChannel(twitchChannelId).catch((err: unknown) =>
-        this.logger.warn(`stream:offline handler: ${err instanceof Error ? err.message : String(err)}`),
+        this.logger.warn(
+          `stream:offline handler: ${err instanceof Error ? err.message : String(err)}`,
+        ),
       );
     });
   }
@@ -65,7 +79,9 @@ export class GiveawaysService implements OnModuleInit {
     if (!streamer) return;
     const { ended } = await this.endAllActive(streamer.id);
     if (ended > 0) {
-      this.logger.log(`stream.offline: завершено ${ended} розыгрышей для канала ${twitchChannelId}`);
+      this.logger.log(
+        `stream.offline: завершено ${ended} розыгрышей для канала ${twitchChannelId}`,
+      );
     }
   }
 
@@ -73,6 +89,16 @@ export class GiveawaysService implements OnModuleInit {
     this.assertChannelPointsSettings(createDto.settings, createDto.rules);
     const duration = createDto.duration ?? 0;
     const { rules: rulesDto, ...giveawayData } = createDto;
+    // Баланс удачи: только известные режимы, мусор превращаем в «стандарт»
+    if (giveawayData.settings && typeof giveawayData.settings === 'object') {
+      const st = giveawayData.settings as Record<string, unknown>;
+      if ('luckBalance' in st) {
+        giveawayData.settings = {
+          ...st,
+          luckBalance: normalizeLuckMode(st.luckBalance, 'standard'),
+        };
+      }
+    }
     const giveaway = await this.prisma.giveaway.create({
       data: {
         streamerId,
@@ -97,6 +123,9 @@ export class GiveawaysService implements OnModuleInit {
           excludeVip: rulesDto.excludeVip ?? false,
           excludeMod: rulesDto.excludeMod ?? false,
           messagesMin: rulesDto.messagesMin ?? undefined,
+          watchtimeMinMinutes: rulesDto.watchtimeMin ?? undefined,
+          cooldownHours: rulesDto.cooldownHours ?? undefined,
+          neverWonOnly: rulesDto.neverWonOnly ?? false,
         },
       });
       return this.findOne(giveaway.id);
@@ -205,6 +234,9 @@ export class GiveawaysService implements OnModuleInit {
         excludeVip: rulesDto.excludeVip ?? false,
         excludeMod: rulesDto.excludeMod ?? false,
         messagesMin: rulesDto.messagesMin ?? undefined,
+        watchtimeMinMinutes: rulesDto.watchtimeMin ?? null,
+        cooldownHours: rulesDto.cooldownHours ?? null,
+        neverWonOnly: rulesDto.neverWonOnly ?? false,
       };
       if (existing) {
         await this.prisma.giveawayRule.update({
@@ -240,7 +272,9 @@ export class GiveawaysService implements OnModuleInit {
     const streamerLockKey = `giveaway:streamer:start:lock:${streamerId}`;
     const streamerLockAcquired = await this.redisService.setnx(streamerLockKey, id);
     if (!streamerLockAcquired) {
-      throw new BadRequestException('Другой розыгрыш запускается прямо сейчас, попробуйте через секунду');
+      throw new BadRequestException(
+        'Другой розыгрыш запускается прямо сейчас, попробуйте через секунду',
+      );
     }
     await this.redisService.expire(streamerLockKey, 15);
 
@@ -276,9 +310,13 @@ export class GiveawaysService implements OnModuleInit {
         include: { streamer: true },
       });
 
-      await this.fairnessService?.ensureStreamerSession(id).catch((err: unknown) =>
-        this.logger.warn(`Fairness init failed for ${id}: ${err instanceof Error ? err.message : String(err)}`),
-      );
+      await this.fairnessService
+        ?.ensureStreamerSession(id)
+        .catch((err: unknown) =>
+          this.logger.warn(
+            `Fairness init failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
 
       await this.redisService.expire(lockKey, withTimer ? giveaway.duration! * 60 : 24 * 60 * 60);
       await this.redisService.publish(
@@ -294,11 +332,13 @@ export class GiveawaysService implements OnModuleInit {
 
       const st = (updated.settings as Record<string, unknown> | null) ?? {};
       if (normalizeEntryMode(st.entryMode) === 'channel_points') {
-        void this.channelPointsEventSub.ensurePointsRedemptionSubscription(updated.streamerId).catch((err: unknown) =>
-          this.logger.warn(
-            `EventSub channel points: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
+        void this.channelPointsEventSub
+          .ensurePointsRedemptionSubscription(updated.streamerId)
+          .catch((err: unknown) =>
+            this.logger.warn(
+              `EventSub channel points: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
       }
 
       const rulesRow = await this.prisma.giveawayRule.findUnique({
@@ -306,7 +346,10 @@ export class GiveawaysService implements OnModuleInit {
       });
       if (rulesRow?.subOnly) {
         void this.rulesEngine
-          .prefetchSubscriberSetForChannel(updated.streamer.twitchChannelId, updated.streamer.accessToken)
+          .prefetchSubscriberSetForChannel(
+            updated.streamer.twitchChannelId,
+            updated.streamer.accessToken,
+          )
           .catch((err: unknown) =>
             this.logger.warn(
               `prefetchSubscriberSetForChannel failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -314,9 +357,13 @@ export class GiveawaysService implements OnModuleInit {
           );
       }
 
-      void this.channelPointsEventSub.ensureStreamOfflineSubscription?.(updated.streamerId)?.catch((err: unknown) =>
-        this.logger.warn(`EventSub stream.offline: ${err instanceof Error ? err.message : String(err)}`),
-      );
+      void this.channelPointsEventSub
+        .ensureStreamOfflineSubscription?.(updated.streamerId)
+        ?.catch((err: unknown) =>
+          this.logger.warn(
+            `EventSub stream.offline: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
 
       if (withTimer && endedAt) {
         this.timerManager.scheduleEnd(id, streamerId, endedAt, () =>
@@ -413,7 +460,10 @@ export class GiveawaysService implements OnModuleInit {
       throw new BadRequestException('У розыгрыша нет таймера');
     }
 
-    const additionalMinutes = Math.max(1, Math.min(120, Math.floor(Number(dto.additionalMinutes) || 0)));
+    const additionalMinutes = Math.max(
+      1,
+      Math.min(120, Math.floor(Number(dto.additionalMinutes) || 0)),
+    );
     if (additionalMinutes < 1) {
       throw new BadRequestException('Укажите число минут от 1 до 120');
     }
@@ -423,7 +473,9 @@ export class GiveawaysService implements OnModuleInit {
     newEndedAt.setMinutes(newEndedAt.getMinutes() + additionalMinutes);
 
     const startedAt = new Date(giveaway.startedAt);
-    const newDurationMinutes = Math.round((newEndedAt.getTime() - startedAt.getTime()) / (60 * 1000));
+    const newDurationMinutes = Math.round(
+      (newEndedAt.getTime() - startedAt.getTime()) / (60 * 1000),
+    );
 
     this.timerManager.cancel(id);
 
@@ -585,6 +637,7 @@ export class GiveawaysService implements OnModuleInit {
       rules.subOnly === true ||
       rules.excludeVip === true ||
       rules.excludeMod === true ||
+      rules.neverWonOnly === true ||
       rules.messagesMin != null
     );
   }

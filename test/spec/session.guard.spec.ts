@@ -11,11 +11,13 @@ describe('SessionGuard', () => {
   let jwtService: JwtService;
   let sessionService: SessionService;
 
-  const createMockContext = (overrides: Partial<{
-    cookie: string | null;
-    userAgent: string;
-    xForwardedFor: string;
-  }> = {}) => {
+  const createMockContext = (
+    overrides: Partial<{
+      cookie: string | null;
+      userAgent: string;
+      xForwardedFor: string;
+    }> = {},
+  ) => {
     const cookieVal = overrides.cookie === undefined ? 'valid-jwt' : overrides.cookie;
     const req = {
       cookies: cookieVal === null ? {} : { [STREAMER_SESSION_COOKIE]: cookieVal },

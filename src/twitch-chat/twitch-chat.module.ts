@@ -42,6 +42,6 @@ import { BotChatModule } from '../bot-chat/bot-chat.module.js';
     TwitchChatService,
     TwitchIrcService,
   ],
-  exports: [TwitchChatService],
+  exports: [TwitchChatService, GiveawayChatRuntimeService],
 })
 export class TwitchChatModule {}

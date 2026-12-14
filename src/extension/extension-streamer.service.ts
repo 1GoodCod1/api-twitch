@@ -1,4 +1,10 @@
-import { Injectable, ForbiddenException, NotFoundException, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  ForbiddenException,
+  NotFoundException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { FairnessService } from '../fairness/fairness.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { GiveawayStatus, GiveawayType } from '@prisma/client';
@@ -56,7 +62,7 @@ export class ExtensionStreamerService {
 
   async getActiveGiveaway(streamerId: string): Promise<ActiveGiveawayDto | null> {
     const cacheKey = this._activeGiveawayCacheKey(streamerId);
-    const ACTIVE_GIVEAWAY_CACHE_TTL = 4; 
+    const ACTIVE_GIVEAWAY_CACHE_TTL = 4;
 
     const cached = await this.redis.get(cacheKey);
     if (cached) {
@@ -67,7 +73,9 @@ export class ExtensionStreamerService {
           if (liveCount !== null) dto.participantsCount = Number(liveCount);
         }
         return dto;
-      } catch { /* fallthrough to DB */ }
+      } catch {
+        /* fallthrough to DB */
+      }
     }
 
     const streamer = await this.prisma.streamer.findUnique({
@@ -83,9 +91,10 @@ export class ExtensionStreamerService {
     if (!g) return null;
 
     const redisCount = await this.redis.get(`giveaway:count:eligible:${g.id}`);
-    const participantsCount = redisCount !== null
-      ? Number(redisCount)
-      : await this.prisma.participant.count({ where: { giveawayId: g.id, isEligible: true } });
+    const participantsCount =
+      redisCount !== null
+        ? Number(redisCount)
+        : await this.prisma.participant.count({ where: { giveawayId: g.id, isEligible: true } });
 
     const dto = this.toDto(g, participantsCount, g.status);
 
@@ -146,7 +155,8 @@ export class ExtensionStreamerService {
     });
 
     const startedAt = new Date();
-    const durationMinutes = opts.durationSeconds > 0 ? Math.max(1, Math.ceil(opts.durationSeconds / 60)) : 0;
+    const durationMinutes =
+      opts.durationSeconds > 0 ? Math.max(1, Math.ceil(opts.durationSeconds / 60)) : 0;
     const endedAt =
       durationMinutes > 0
         ? (() => {
@@ -201,7 +211,12 @@ export class ExtensionStreamerService {
     const dto = this.toDto(g, 0, GiveawayStatus.ACTIVE);
     this.viewerService.invalidateGiveawayCache(channelId);
     this.invalidateActiveGiveawayCache(streamerId);
-    this.pubsub.broadcast(channelId, { type: 'giveaway_started', giveaway: dto, joinCommand: keyword, entryMode });
+    this.pubsub.broadcast(channelId, {
+      type: 'giveaway_started',
+      giveaway: dto,
+      joinCommand: keyword,
+      entryMode,
+    });
 
     const streamer = await this.prisma.streamer.findUnique({ where: { id: streamerId } });
     if (streamer) {
@@ -306,7 +321,12 @@ export class ExtensionStreamerService {
   }
 
   /** Реролл одного слота по Prisma Winner.id — новый участник не совпадёт с остальными WON (use-case исключает их). */
-  async rerollWinnerSlot(streamerId: string, channelId: string, giveawayId: string, slotWinnerId: string): Promise<void> {
+  async rerollWinnerSlot(
+    streamerId: string,
+    channelId: string,
+    giveawayId: string,
+    slotWinnerId: string,
+  ): Promise<void> {
     const g = await this.prisma.giveaway.findUnique({ where: { id: giveawayId } });
     if (!g || g.streamerId !== streamerId) throw new NotFoundException('Giveaway not found');
 
@@ -335,13 +355,19 @@ export class ExtensionStreamerService {
 
     if (!newRow) return;
 
-    const newDetails = await this.enrichWinner(streamerId, channelId, newRow.twitchUserId, newRow.twitchUsername, {
-      prismaWinnerId: newRow.id,
-      wonAt: newRow.wonAt,
-      responseTimeout: newRow.responseTimeout,
-      respondedAt: newRow.respondedAt,
-      responseMessage: newRow.responseMessage,
-    });
+    const newDetails = await this.enrichWinner(
+      streamerId,
+      channelId,
+      newRow.twitchUserId,
+      newRow.twitchUsername,
+      {
+        prismaWinnerId: newRow.id,
+        wonAt: newRow.wonAt,
+        responseTimeout: newRow.responseTimeout,
+        respondedAt: newRow.respondedAt,
+        responseMessage: newRow.responseMessage,
+      },
+    );
 
     this.invalidateActiveGiveawayCache(streamerId);
     this.pubsub.broadcast(channelId, {
@@ -389,13 +415,27 @@ export class ExtensionStreamerService {
   ): Promise<WinnerDetails> {
     const redisCacheKey = `ext:enrich:${channelId}:${twitchUserId}`;
 
-    type StaticEnrich = { profileImageUrl: string | null; accountAgeDays: number | null; followerDays: number | null; isSubscriber: boolean | null };
-    const EMPTY: StaticEnrich = { profileImageUrl: null, accountAgeDays: null, followerDays: null, isSubscriber: null };
+    type StaticEnrich = {
+      profileImageUrl: string | null;
+      accountAgeDays: number | null;
+      followerDays: number | null;
+      isSubscriber: boolean | null;
+    };
+    const EMPTY: StaticEnrich = {
+      profileImageUrl: null,
+      accountAgeDays: null,
+      followerDays: null,
+      isSubscriber: null,
+    };
 
     let staticData: StaticEnrich = EMPTY;
     const raw = await this.redis.get(redisCacheKey);
     if (raw) {
-      try { staticData = JSON.parse(raw) as StaticEnrich; } catch { /* keep EMPTY */ }
+      try {
+        staticData = JSON.parse(raw) as StaticEnrich;
+      } catch {
+        /* keep EMPTY */
+      }
     } else {
       // Cache miss → fire-and-forget background fetch; UI shows skeleton, next poll (≤5s) picks up the full data.
       // This keeps roll/reroll responses fast (no waiting on 3 Helix calls per winner).
@@ -427,7 +467,9 @@ export class ExtensionStreamerService {
       const streamer = await this.prisma.streamer.findUnique({ where: { id: streamerId } });
       let accessToken = '';
       if (streamer?.accessToken) {
-        try { accessToken = this.crypto.decrypt(streamer.accessToken); } catch (err) {
+        try {
+          accessToken = this.crypto.decrypt(streamer.accessToken);
+        } catch (err) {
           this.logger.warn(`Could not decrypt streamer token: ${String(err)}`);
         }
       }
@@ -445,14 +487,24 @@ export class ExtensionStreamerService {
       if (helixUser) {
         profileImageUrl = helixUser.profile_image_url ?? null;
         if (helixUser.created_at) {
-          accountAgeDays = Math.max(0, Math.floor((Date.now() - new Date(helixUser.created_at).getTime()) / 86_400_000));
+          accountAgeDays = Math.max(
+            0,
+            Math.floor((Date.now() - new Date(helixUser.created_at).getTime()) / 86_400_000),
+          );
         }
       }
       if (follow?.followDate) {
-        followerDays = Math.max(0, Math.floor((Date.now() - new Date(follow.followDate).getTime()) / 86_400_000));
+        followerDays = Math.max(
+          0,
+          Math.floor((Date.now() - new Date(follow.followDate).getTime()) / 86_400_000),
+        );
       }
       const data = { profileImageUrl, accountAgeDays, followerDays, isSubscriber: !!sub };
-      await this.redis.set(redisCacheKey, JSON.stringify(data), ExtensionStreamerService.ENRICH_TTL_SEC);
+      await this.redis.set(
+        redisCacheKey,
+        JSON.stringify(data),
+        ExtensionStreamerService.ENRICH_TTL_SEC,
+      );
     } catch (err) {
       this.logger.warn(`backgroundFetchEnrichment failed for ${twitchUserId}: ${String(err)}`);
     } finally {
@@ -461,15 +513,20 @@ export class ExtensionStreamerService {
   }
 
   private toDto(
-    g: { id: string; title: string; duration: number; startedAt: Date | null; winnersCount?: number },
+    g: {
+      id: string;
+      title: string;
+      duration: number;
+      startedAt: Date | null;
+      winnersCount?: number;
+    },
     participantsCount: number,
     status: GiveawayStatus,
   ): ActiveGiveawayDto {
     const startedAt = g.startedAt ?? new Date();
     const durationSeconds = g.duration * 60;
-    const endsAt = g.duration > 0
-      ? new Date(startedAt.getTime() + durationSeconds * 1000).toISOString()
-      : '';
+    const endsAt =
+      g.duration > 0 ? new Date(startedAt.getTime() + durationSeconds * 1000).toISOString() : '';
 
     return {
       id: g.id,

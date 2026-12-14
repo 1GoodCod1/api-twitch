@@ -11,9 +11,7 @@ export function registerProcessHandlers(app: NestExpressApplication): void {
     bootstrapLogger.log(`Received ${reason} — shutting down gracefully`);
 
     const forceExit = setTimeout(() => {
-      bootstrapLogger.error(
-        `Forced shutdown — did not complete within ${SHUTDOWN_TIMEOUT_MS}ms`,
-      );
+      bootstrapLogger.error(`Forced shutdown — did not complete within ${SHUTDOWN_TIMEOUT_MS}ms`);
       process.exit(1);
     }, SHUTDOWN_TIMEOUT_MS);
     forceExit.unref();
@@ -23,7 +21,7 @@ export function registerProcessHandlers(app: NestExpressApplication): void {
       bootstrapLogger.log('Application closed cleanly');
       process.exit(exitCode);
     } catch (err) {
-      const msg = err instanceof Error ? err.stack ?? err.message : String(err);
+      const msg = err instanceof Error ? (err.stack ?? err.message) : String(err);
       bootstrapLogger.error(`Error during shutdown: ${msg}`);
       process.exit(1);
     }
@@ -33,7 +31,7 @@ export function registerProcessHandlers(app: NestExpressApplication): void {
   process.on('SIGINT', () => void shutdown('SIGINT', 0));
 
   process.on('unhandledRejection', (reason: unknown) => {
-    const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);
+    const msg = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
     bootstrapLogger.error(`Unhandled promise rejection: ${msg}`);
   });
 
