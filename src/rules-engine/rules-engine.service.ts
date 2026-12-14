@@ -1,11 +1,26 @@
+import { hasEverWonOnChannel } from '../common/channel-wins.js';
 import { Injectable } from '@nestjs/common';
 import { RedisService } from '../redis/redis.service.js';
 import { TwitchService } from '../twitch/twitch.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { ViewerStatsService, type ViewerStats } from './viewer-stats.service.js';
 import { GiveawayRule } from '@prisma/client';
+
+/** Код правила, которое не прошло. messages / watchtime — «пока не прошёл», может пройти позже. */
+export type FailedRule =
+  | 'follow'
+  | 'account'
+  | 'sub'
+  | 'vip'
+  | 'mod'
+  | 'messages'
+  | 'watchtime'
+  | 'cooldown'
+  | 'never_won';
 
 export interface RuleEvaluationResult {
   eligible: boolean;
+  failed?: FailedRule[];
   rejectionReason?: string;
 }
 
@@ -30,7 +45,6 @@ const CACHE_TTL = {
   VIP_STATUS: 5 * 60, // 5 минут
   MOD_STATUS: 5 * 60, // 5 минут
   MESSAGES_COUNT: 5 * 60, // 5 минут
-  WATCHTIME: 10 * 60, // 10 минут
   RULES_RESULT: 60 * 60, // 1 час (результат оценки правил)
 };
 
@@ -43,6 +57,7 @@ export class RulesEngineService {
     private redisService: RedisService,
     private twitchService: TwitchService,
     private prisma: PrismaService,
+    private viewerStats: ViewerStatsService,
   ) {}
 
   /**
@@ -80,7 +95,7 @@ export class RulesEngineService {
     channelId: string,
   ): Promise<RuleEvaluationResult> {
     const cacheKey = `rules:${giveawayId}:${participantData.twitchUserId}`;
-    
+
     const cached = await this.redisService.get(cacheKey);
     if (cached) {
       return JSON.parse(cached);
@@ -88,21 +103,26 @@ export class RulesEngineService {
 
     let eligible = true;
     const rejectionReasons: string[] = [];
+    const failed: FailedRule[] = [];
 
     if (rules.followWithinDays != null && rules.followWithinDays > 0) {
       if (participantData.followerDays === undefined) {
-        const followage = await this.getFollowage(participantData.twitchUserId, channelId, accessToken);
+        const followage = await this.getFollowage(
+          participantData.twitchUserId,
+          channelId,
+          accessToken,
+        );
         participantData.followerDays = followage;
       }
       if (participantData.followerDays == null || participantData.followerDays < 0) {
         eligible = false;
-        rejectionReasons.push(
-          'Для участия необходимо отслеживать канал (follow); отслеживание не найдено.',
-        );
+        failed.push('follow');
+        rejectionReasons.push('Фоллов: не фолловер канала');
       } else if (participantData.followerDays > rules.followWithinDays) {
         eligible = false;
+        failed.push('follow');
         rejectionReasons.push(
-          `Участвуют только подписчики за последние ${rules.followWithinDays} дн. (вы подписаны ${participantData.followerDays} дн.)`
+          `Фоллов: ${this.fmtDays(participantData.followerDays)} — нужно не дольше ${this.fmtDays(rules.followWithinDays)}`,
         );
       }
     }
@@ -116,71 +136,167 @@ export class RulesEngineService {
 
       if (participantData.accountAgeDays < rules.accountAgeDaysMin) {
         eligible = false;
-        rejectionReasons.push(`Требуется возраст аккаунта минимум ${rules.accountAgeDaysMin} дней (у вас ${participantData.accountAgeDays})`);
+        failed.push('account');
+        rejectionReasons.push(
+          `Возраст аккаунта: ${this.fmtDays(participantData.accountAgeDays)} — нужно от ${this.fmtDays(rules.accountAgeDaysMin)}`,
+        );
       }
     }
 
     if (rules.subOnly) {
       if (!participantData.isSubscriber) {
-        const isSub = await this.checkSubscription(participantData.twitchUserId, channelId, accessToken);
+        const isSub = await this.checkSubscription(
+          participantData.twitchUserId,
+          channelId,
+          accessToken,
+        );
         participantData.isSubscriber = isSub;
       }
 
       if (!participantData.isSubscriber) {
         eligible = false;
-        rejectionReasons.push('Требуется подписка на канал');
+        failed.push('sub');
+        rejectionReasons.push('Подписка: нет — нужна подписка на канал');
       }
     }
 
     if (rules.excludeVip) {
       if (participantData.isVip === undefined) {
-        const isVip = await this.checkVipStatus(participantData.twitchUserId, channelId, accessToken);
+        const isVip = await this.checkVipStatus(
+          participantData.twitchUserId,
+          channelId,
+          accessToken,
+        );
         participantData.isVip = isVip;
       }
 
       if (participantData.isVip) {
         eligible = false;
-        rejectionReasons.push('VIP не могут участвовать');
+        failed.push('vip');
+        rejectionReasons.push('VIP: в этом розыгрыше не участвуют');
       }
     }
 
     if (rules.excludeMod) {
       if (participantData.isMod === undefined) {
-        const isMod = await this.checkModStatus(participantData.twitchUserId, channelId, accessToken);
+        const isMod = await this.checkModStatus(
+          participantData.twitchUserId,
+          channelId,
+          accessToken,
+        );
         participantData.isMod = isMod;
       }
 
       if (participantData.isMod) {
         eligible = false;
-        rejectionReasons.push('Модераторы не могут участвовать');
+        failed.push('mod');
+        rejectionReasons.push('Модератор: в этом розыгрыше не участвуют');
       }
     }
 
+    // Сообщения и watchtime — вся история зрителя на канале (ChannelViewer + ещё не перенесённое)
+    let stats: ViewerStats | null = null;
+    if (rules.messagesMin || rules.watchtimeMinMinutes) {
+      stats = await this.viewerStats.get(rules.streamerId, channelId, participantData.twitchUserId);
+    }
+
     if (rules.messagesMin) {
-      const messagesCount = await this.getMessagesCount(giveawayId, participantData.twitchUserId);
+      const messagesCount = stats?.messages ?? 0;
       if (messagesCount < rules.messagesMin) {
         eligible = false;
-        rejectionReasons.push(`Требуется минимум ${rules.messagesMin} сообщений (у вас ${messagesCount})`);
+        failed.push('messages');
+        rejectionReasons.push(`Сообщения: ${messagesCount} из ${rules.messagesMin}`);
+      }
+    }
+
+    // Время в чате: от первого сообщения зрителя на этом стриме
+    let timeBased = false;
+    if (rules.watchtimeMinMinutes) {
+      const minutes = stats?.watchMinutes ?? 0;
+      if (minutes < rules.watchtimeMinMinutes) {
+        eligible = false;
+        timeBased = true;
+        failed.push('watchtime');
+        rejectionReasons.push(
+          `Время на стриме: ${this.fmtMinutes(minutes)} из ${this.fmtMinutes(rules.watchtimeMinMinutes)}`,
+        );
+      }
+    }
+
+    // Кулдаун победителя на этом канале
+    if (rules.cooldownHours) {
+      const since = new Date(Date.now() - rules.cooldownHours * 60 * 60 * 1000);
+      const lastWin = await this.prisma.winner.findFirst({
+        where: {
+          streamerId: rules.streamerId,
+          twitchUserId: participantData.twitchUserId,
+          status: 'WON',
+          wonAt: { gte: since },
+        },
+        orderBy: { wonAt: 'desc' },
+        select: { wonAt: true },
+      });
+      if (lastWin) {
+        eligible = false;
+        timeBased = true;
+        const leftMs = lastWin.wonAt.getTime() + rules.cooldownHours * 60 * 60 * 1000 - Date.now();
+        // До минуты: «5 дн 4 ч 12 мин», нулевые части не пишем
+        const leftMin = Math.max(1, Math.ceil(leftMs / 60_000));
+        const parts = [
+          Math.floor(leftMin / 1440) ? `${Math.floor(leftMin / 1440)} дн` : '',
+          Math.floor((leftMin % 1440) / 60) ? `${Math.floor((leftMin % 1440) / 60)} ч` : '',
+          leftMin % 60 ? `${leftMin % 60} мин` : '',
+        ];
+        const left = parts.filter(Boolean).join(' ') || '1 мин';
+        failed.push('cooldown');
+        rejectionReasons.push(`Кулдаун: выиграл недавно — снова через ${left}`);
+      }
+    }
+
+    // Только новички: кто уже выигрывал на этом канале (розыгрыш или раздача) — не участвует
+    if (rules.neverWonOnly) {
+      if (await hasEverWonOnChannel(this.prisma, rules.streamerId, participantData.twitchUserId)) {
+        eligible = false;
+        failed.push('never_won');
+        rejectionReasons.push(
+          'Уже выигрывал на этом канале — розыгрыш только для тех, кто ещё не выигрывал',
+        );
       }
     }
 
     const result: RuleEvaluationResult = {
       eligible,
       rejectionReason: rejectionReasons.length > 0 ? rejectionReasons.join('; ') : undefined,
+      failed: failed.length > 0 ? failed : undefined,
     };
 
-    await this.redisService.set(cacheKey, JSON.stringify(result), CACHE_TTL.RULES_RESULT);
+    // Отказ по времени или по числу сообщений со временем может пройти — такой результат держим минуту:
+    // фоновая проверка при входе не должна «запереть» участника до розыгрыша.
+    const onlySoft =
+      failed.length > 0 && failed.every((c) => c === 'messages' || c === 'watchtime');
+    const ttl = eligible
+      ? CACHE_TTL.RULES_RESULT
+      : onlySoft
+        ? 3
+        : timeBased
+          ? 60
+          : CACHE_TTL.RULES_RESULT;
+    await this.redisService.set(cacheKey, JSON.stringify(result), ttl);
 
     return result;
   }
 
-  /** 
+  /**
    * Дней с момента подписки; -1 если не подписан.
    * Использует агрессивное кеширование и дедупликацию запросов
    */
-  private async getFollowage(userId: string, channelId: string, accessToken: string): Promise<number> {
+  private async getFollowage(
+    userId: string,
+    channelId: string,
+    accessToken: string,
+  ): Promise<number> {
     const cacheKey = `twitch:user:${userId}:followage:${channelId}`;
-    
+
     // Проверяем кеш
     const cached = await this.redisService.get(cacheKey);
     if (cached !== null) {
@@ -195,12 +311,12 @@ export class RulesEngineService {
           await this.redisService.set(cacheKey, '-1', CACHE_TTL.FOLLOWAGE);
           return -1;
         }
-        
+
         const followDate = follow.followDate;
         const now = new Date();
         const diffTime = Math.abs(now.getTime() - followDate.getTime());
         const days = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-        
+
         await this.redisService.set(cacheKey, days.toString(), CACHE_TTL.FOLLOWAGE);
         return days;
       } catch (error) {
@@ -217,7 +333,7 @@ export class RulesEngineService {
    */
   private async getAccountAge(userId: string, accessToken: string): Promise<number> {
     const cacheKey = `twitch:user:${userId}:account_age`;
-    
+
     // Проверяем кеш
     const cached = await this.redisService.get(cacheKey);
     if (cached !== null) {
@@ -237,7 +353,7 @@ export class RulesEngineService {
         const now = new Date();
         const diffTime = Math.abs(now.getTime() - createdDate.getTime());
         const days = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-        
+
         await this.redisService.set(cacheKey, days.toString(), CACHE_TTL.ACCOUNT_AGE);
         return days;
       } catch (error) {
@@ -253,7 +369,11 @@ export class RulesEngineService {
    * При 50k+ зрителях per-user вызов Helix получает 429 за секунды; батч-пагинация раз в 10 мин дешевле.
    * Фолбэк на per-user запрос только если сет пуст (например, пермишн subscriptions:read отсутствует).
    */
-  private async checkSubscription(userId: string, channelId: string, accessToken: string): Promise<boolean> {
+  private async checkSubscription(
+    userId: string,
+    channelId: string,
+    accessToken: string,
+  ): Promise<boolean> {
     const setKey = `twitch:subs:set:${channelId}`;
     const readyKey = `twitch:subs:ready:${channelId}`;
 
@@ -282,7 +402,11 @@ export class RulesEngineService {
 
     return this.deduplicateRequest(cacheKey, async () => {
       try {
-        const subscription = await this.twitchService.getSubscriptionStatus(userId, channelId, accessToken);
+        const subscription = await this.twitchService.getSubscriptionStatus(
+          userId,
+          channelId,
+          accessToken,
+        );
         const isSub = !!subscription;
         await this.redisService.set(cacheKey, isSub ? '1' : '0', CACHE_TTL.SUBSCRIPTION);
         return isSub;
@@ -324,9 +448,13 @@ export class RulesEngineService {
    * Проверка VIP статуса.
    * Кеширование 5 минут
    */
-  private async checkVipStatus(userId: string, channelId: string, accessToken: string): Promise<boolean> {
+  private async checkVipStatus(
+    userId: string,
+    channelId: string,
+    accessToken: string,
+  ): Promise<boolean> {
     const cacheKey = `twitch:user:${userId}:vip:${channelId}`;
-    
+
     // Проверяем кеш
     const cached = await this.redisService.get(cacheKey);
     if (cached !== null) {
@@ -338,7 +466,7 @@ export class RulesEngineService {
       try {
         const vipList = await this.twitchService.getVipList(channelId, accessToken);
         const isVip = vipList.includes(userId);
-        
+
         await this.redisService.set(cacheKey, isVip ? '1' : '0', CACHE_TTL.VIP_STATUS);
         return isVip;
       } catch (error) {
@@ -353,9 +481,13 @@ export class RulesEngineService {
    * Проверка модератора.
    * Кеширование 5 минут
    */
-  private async checkModStatus(userId: string, channelId: string, accessToken: string): Promise<boolean> {
+  private async checkModStatus(
+    userId: string,
+    channelId: string,
+    accessToken: string,
+  ): Promise<boolean> {
     const cacheKey = `twitch:user:${userId}:mod:${channelId}`;
-    
+
     // Проверяем кеш
     const cached = await this.redisService.get(cacheKey);
     if (cached !== null) {
@@ -367,7 +499,7 @@ export class RulesEngineService {
       try {
         const modList = await this.twitchService.getModerators(channelId, accessToken);
         const isMod = modList.includes(userId);
-        
+
         await this.redisService.set(cacheKey, isMod ? '1' : '0', CACHE_TTL.MOD_STATUS);
         return isMod;
       } catch (error) {
@@ -378,78 +510,36 @@ export class RulesEngineService {
     });
   }
 
-  /**
-   * Количество сообщений пользователя в розыгрыше.
-   * Кеширование 5 минут
-   */
-  private async getMessagesCount(giveawayId: string, userId: string): Promise<number> {
-    const cacheKey = `messages:${giveawayId}:${userId}`;
-    const cached = await this.redisService.get(cacheKey);
-    
-    if (cached) {
-      return parseInt(cached, 10);
-    }
-
-    // Дедупликация одновременных запросов
-    return this.deduplicateRequest(cacheKey, async () => {
-      const count = await this.prisma.chatMessage.count({
-        where: {
-          giveawayId,
-          twitchUserId: userId,
-        },
-      });
-
-      await this.redisService.set(cacheKey, count.toString(), CACHE_TTL.MESSAGES_COUNT);
-      return count;
-    });
+  /** «7 лет», «3 мес», «12 дн» — для понятных причин отказа. */
+  private fmtDays(d: number): string {
+    const plural = (n: number, one: string, few: string, many: string) => {
+      const a = n % 10;
+      const b = n % 100;
+      if (a === 1 && b !== 11) return one;
+      if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return few;
+      return many;
+    };
+    // С точностью до дней: «6 лет 4 мес 12 дн»; нулевые части не пишем
+    const total = Math.max(0, Math.floor(d));
+    const y = Math.floor(total / 365);
+    const mo = Math.floor((total % 365) / 30);
+    const dd = (total % 365) % 30;
+    const parts: string[] = [];
+    if (y) parts.push(`${y} ${plural(y, 'год', 'года', 'лет')}`);
+    if (mo) parts.push(`${mo} мес`);
+    if (dd || parts.length === 0) parts.push(`${dd} дн`);
+    return parts.join(' ');
   }
 
-  /**
-   * Время просмотра в минутах.
-   * Кеширование 10 минут
-   */
-  private async getWatchtime(giveawayId: string, userId: string, channelId: string): Promise<number> {
-    const cacheKey = `watchtime:${giveawayId}:${userId}`;
-    const cached = await this.redisService.get(cacheKey);
-    
-    if (cached) {
-      return parseInt(cached, 10);
-    }
-
-    // Дедупликация одновременных запросов
-    return this.deduplicateRequest(cacheKey, async () => {
-      const giveaway = await this.prisma.giveaway.findUnique({
-        where: { id: giveawayId },
-        include: { streamer: true },
-      });
-
-      if (!giveaway || !giveaway.startedAt) {
-        await this.redisService.set(cacheKey, '0', CACHE_TTL.WATCHTIME);
-        return 0;
-      }
-
-      const firstMessage = await this.prisma.chatMessage.findFirst({
-        where: {
-          twitchUserId: userId,
-          channelId: channelId || giveaway.streamer.twitchChannelId,
-        },
-        orderBy: {
-          timestamp: 'asc',
-        },
-      });
-
-      if (!firstMessage) {
-        await this.redisService.set(cacheKey, '0', CACHE_TTL.WATCHTIME);
-        return 0;
-      }
-
-      const now = new Date();
-      const diffTime = Math.abs(now.getTime() - firstMessage.timestamp.getTime());
-      const minutes = Math.floor(diffTime / (1000 * 60));
-
-      await this.redisService.set(cacheKey, minutes.toString(), CACHE_TTL.WATCHTIME);
-      return minutes;
-    });
+  /** «2 дн 3 ч 5 мин», «1 ч», «0 мин» — нулевые части не пишем */
+  private fmtMinutes(m: number): string {
+    const total = Math.max(0, Math.floor(m));
+    const parts = [
+      Math.floor(total / 1440) ? `${Math.floor(total / 1440)} дн` : '',
+      Math.floor((total % 1440) / 60) ? `${Math.floor((total % 1440) / 60)} ч` : '',
+      total % 60 ? `${total % 60} мин` : '',
+    ].filter(Boolean);
+    return parts.length ? parts.join(' ') : '0 мин';
   }
 
   async invalidateRulesCache(giveawayId: string): Promise<void> {

@@ -1,7 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { RedisService } from '../redis/redis.service.js';
+import { GIVEAWAY_REDIS_CHANNELS } from '../twitch-chat/giveaway-redis.constants.js';
 import { CreateDepositDto, PatchDepositDto } from './dto/deposit.dto.js';
 
 type TopupRow = { id: string; amount: number; at: string };
@@ -22,7 +24,25 @@ export type DepositCaseView = {
 
 @Injectable()
 export class DepositsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private redisService: RedisService,
+  ) {}
+
+  private async notifyDepositsUpdated(streamerId: string): Promise<void> {
+    try {
+      await this.redisService.publish(
+        GIVEAWAY_REDIS_CHANNELS.events,
+        JSON.stringify({
+          event: 'deposits-updated',
+          streamerId,
+          payload: { streamerId },
+        }),
+      );
+    } catch {
+      /* ignore */
+    }
+  }
 
   async list(streamerId: string): Promise<DepositCaseView[]> {
     const rows = await this.prisma.depositCase.findMany({
@@ -32,9 +52,34 @@ export class DepositsService {
     return rows.map((row) => this.toView(row));
   }
 
+  /**
+   * Все дела зрителя у этого стримера — для истории выводов в карточке победителя:
+   * привязанные к его победам и заведённые вручную на его ник.
+   */
+  async byViewer(
+    streamerId: string,
+    twitchUserId: string,
+    nick?: string,
+  ): Promise<DepositCaseView[]> {
+    const rows = await this.prisma.depositCase.findMany({
+      where: {
+        streamerId,
+        OR: [
+          { winner: { twitchUserId } },
+          ...(nick ? [{ nick: { equals: nick, mode: 'insensitive' as const } }] : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    return rows.map((row) => this.toView(row));
+  }
+
   async byWinner(streamerId: string, winnerId: string): Promise<DepositCaseView | null> {
+    // Последнее по времени дело победителя (сайтов может быть несколько)
     const row = await this.prisma.depositCase.findFirst({
       where: { streamerId, winnerId },
+      orderBy: { createdAt: 'desc' },
     });
     return row ? this.toView(row) : null;
   }
@@ -47,8 +92,6 @@ export class DepositsService {
         select: { twitchUsername: true },
       });
       if (!winner) throw new NotFoundException('Winner not found');
-      const existing = await this.prisma.depositCase.findUnique({ where: { winnerId: dto.winnerId } });
-      if (existing) throw new ConflictException('Deposit already exists for this winner');
       if (!nick) nick = winner.twitchUsername;
     }
     if (!nick) throw new NotFoundException('Nick is required');
@@ -62,7 +105,11 @@ export class DepositsService {
         site: (dto.site ?? '').trim(),
         currency: dto.currency,
         deposit: new Prisma.Decimal(dto.deposit),
-        topups: (dto.topups ?? []).map((row) => ({ id: randomUUID(), amount: row.amount, at: now })),
+        topups: (dto.topups ?? []).map((row) => ({
+          id: randomUUID(),
+          amount: row.amount,
+          at: now,
+        })),
         withdrawals: (dto.withdrawals ?? []).map((row) => ({
           id: randomUUID(),
           amount: row.amount,
@@ -72,7 +119,9 @@ export class DepositsService {
         note: (dto.note ?? '').trim(),
       },
     });
-    return this.toView(row);
+    const view = this.toView(row);
+    await this.notifyDepositsUpdated(streamerId);
+    return view;
   }
 
   async patch(streamerId: string, id: string, dto: PatchDepositDto): Promise<DepositCaseView> {
@@ -101,13 +150,16 @@ export class DepositsService {
         withdrawals,
       },
     });
-    return this.toView(row);
+    const view = this.toView(row);
+    await this.notifyDepositsUpdated(streamerId);
+    return view;
   }
 
   async remove(streamerId: string, id: string): Promise<void> {
     const current = await this.prisma.depositCase.findFirst({ where: { id, streamerId } });
     if (!current) throw new NotFoundException('Deposit not found');
     await this.prisma.depositCase.delete({ where: { id } });
+    await this.notifyDepositsUpdated(streamerId);
   }
 
   private toView(row: {

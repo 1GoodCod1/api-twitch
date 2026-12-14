@@ -5,6 +5,8 @@ import { RedisService } from '../redis/redis.service.js';
 import { BotAuthService } from './bot-auth.service.js';
 import { PublicGiveawayChatProcessor } from '../public-giveaway/public-giveaway-chat.processor.js';
 import { PromService } from '../metrics/prom.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { BotChatSenderService } from './bot-chat-sender.service.js';
 import {
   PUBG_KEYS,
   PUBG_REDIS_CHANNELS,
@@ -12,6 +14,18 @@ import {
 } from '../public-giveaway/public-giveaway.constants.js';
 
 type ChatSub = ReturnType<EventSubWsListener['onChannelChatMessage']>;
+
+/** Сообщение чата для обработчика команд (бот сидит на канале, где включены команды). */
+export interface BotChatMessage {
+  channelId: string;
+  chatterId: string;
+  chatterLogin: string;
+  chatterName: string;
+  text: string;
+  messageId: string;
+  /** Значки Twitch: broadcaster, moderator, vip, subscriber, founder… */
+  badges: Record<string, string>;
+}
 
 /**
  * Чтение чата публичных розыгрышей через EventSub WebSocket на токене бот-аккаунта.
@@ -27,6 +41,9 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
   private botUserId: string | null = null;
   private readonly subs = new Map<string, ChatSub>();
   private readonly channelGiveaways = new Map<string, Set<string>>();
+  /** Каналы, где у стримера включены бот и команды: на них бот сидит постоянно */
+  private readonly commandChannels = new Set<string>();
+  private commandHandler?: (msg: BotChatMessage) => Promise<void>;
   private eventsCallback?: (message: string) => void;
 
   constructor(
@@ -34,7 +51,46 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     private readonly botAuth: BotAuthService,
     private readonly publicProcessor: PublicGiveawayChatProcessor,
     private readonly prom: PromService,
+    private readonly prisma: PrismaService,
+    private readonly sender: BotChatSenderService,
   ) {}
+
+  /** Обработчик команд чата (регистрирует ChatCommandsModule, чтобы не было цикла модулей). */
+  registerCommandHandler(handler: (msg: BotChatMessage) => Promise<void>): void {
+    this.commandHandler = handler;
+  }
+
+  /** Идёт ли на канале открытый (публичный) розыгрыш — для ответа на !рег */
+  hasPublicGiveaway(channelId: string): boolean {
+    return (this.channelGiveaways.get(channelId)?.size ?? 0) > 0;
+  }
+
+  /** Включить/выключить постоянное чтение чата канала ради команд. */
+  setCommandChannel(channelId: string, on: boolean): void {
+    if (!channelId) return;
+    if (on) {
+      this.commandChannels.add(channelId);
+      this.subscribeChannel(channelId);
+    } else {
+      this.commandChannels.delete(channelId);
+      if (!this.channelGiveaways.has(channelId)) this.unsubscribeChannel(channelId);
+    }
+  }
+
+  /** Каналы с включёнными ботом и командами — из базы (старт и переавторизация бота). */
+  private async loadCommandChannels(): Promise<void> {
+    try {
+      const rows = await this.prisma.streamer.findMany({
+        where: { botEnabled: true, botCommands: true, isActive: true },
+        select: { twitchChannelId: true },
+      });
+      for (const r of rows) this.setCommandChannel(r.twitchChannelId, true);
+    } catch (err) {
+      this.logger.warn(
+        `loadCommandChannels failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
 
   /** Синхронизирует прометей-гейджи здоровья читателя с текущим состоянием. */
   private syncGauges(): void {
@@ -67,6 +123,8 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     }
     this.subs.clear();
     this.channelGiveaways.clear();
+    this.commandChannels.clear();
+    this.sender.reset();
     if (this.listener) {
       try {
         this.listener.stop();
@@ -77,7 +135,10 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     }
     this.botUserId = null;
     await this.buildListener();
-    if (this.isActive()) await this.resyncActiveChannels();
+    if (this.isActive()) {
+      await this.resyncActiveChannels();
+      await this.loadCommandChannels();
+    }
   }
 
   async onModuleInit(): Promise<void> {
@@ -85,7 +146,10 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
     await this.buildListener();
     this.eventsCallback = (message: string) => this.handleEvent(message);
     await this.redis.subscribe(PUBG_REDIS_CHANNELS.events, this.eventsCallback);
-    if (this.isActive()) await this.resyncActiveChannels();
+    if (this.isActive()) {
+      await this.resyncActiveChannels();
+      await this.loadCommandChannels();
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -131,7 +195,9 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
       this.listener.start();
       this.logger.log(`EventSub chat listener запущен (bot userId ${this.botUserId})`);
     } catch (err) {
-      this.logger.error(`buildListener failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.error(
+        `buildListener failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
       this.listener = null;
       this.botUserId = null;
     }
@@ -158,29 +224,52 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
         set.delete(data.id);
         if (set.size === 0) {
           this.channelGiveaways.delete(data.channelId);
-          this.unsubscribeChannel(data.channelId);
+          // Канал с командами бот не покидает
+          if (!this.commandChannels.has(data.channelId)) this.unsubscribeChannel(data.channelId);
         }
       }
     } catch (err) {
-      this.logger.warn(`pubg:events parse error: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `pubg:events parse error: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
   private subscribeChannel(channelId: string): void {
     if (!this.listener || !this.botUserId || this.subs.has(channelId)) return;
     const sub = this.listener.onChannelChatMessage(channelId, this.botUserId, (e) => {
-      void this.publicProcessor
-        .handleChatMessage(
-          {
-            userId: e.chatterId,
-            username: e.chatterDisplayName || e.chatterName,
-            message: e.messageText,
-            channelId: e.broadcasterId,
-            timestamp: new Date(),
-          },
-          'eventsub',
-        )
-        .catch((err: unknown) => this.logger.warn('eventsub chat handler error', err));
+      const channel = e.broadcasterId;
+      if (this.channelGiveaways.has(channel)) {
+        void this.publicProcessor
+          .handleChatMessage(
+            {
+              userId: e.chatterId,
+              username: e.chatterDisplayName || e.chatterName,
+              message: e.messageText,
+              channelId: channel,
+              timestamp: new Date(),
+            },
+            'eventsub',
+          )
+          .catch((err: unknown) => this.logger.warn('eventsub chat handler error', err));
+      }
+      // Команды: только сообщения с «!», свои сообщения бота пропускаем
+      if (
+        this.commandHandler &&
+        this.commandChannels.has(channel) &&
+        e.chatterId !== this.botUserId &&
+        e.messageText.trimStart().startsWith('!')
+      ) {
+        void this.commandHandler({
+          channelId: channel,
+          chatterId: e.chatterId,
+          chatterLogin: e.chatterName,
+          chatterName: e.chatterDisplayName || e.chatterName,
+          text: e.messageText.trim(),
+          messageId: e.messageId,
+          badges: e.badges,
+        }).catch((err: unknown) => this.logger.warn('chat command handler error', err));
+      }
     });
     this.subs.set(channelId, sub);
     this.syncGauges();
@@ -219,7 +308,9 @@ export class BotChatEventSubService implements OnModuleInit, OnModuleDestroy {
         if (wasEmpty) this.subscribeChannel(meta.channelId);
       }
     } catch (err) {
-      this.logger.warn(`resyncActiveChannels failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `resyncActiveChannels failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 }

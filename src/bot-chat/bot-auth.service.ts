@@ -1,4 +1,10 @@
-import { Injectable, Logger, BadRequestException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  OnModuleInit,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { RefreshingAuthProvider, type AccessToken } from '@twurple/auth';
@@ -6,8 +12,12 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '../redis/redis.service.js';
 import { CryptoService } from '../common/crypto/crypto.service.js';
 
-
-const BOT_SCOPES = ['user:read:chat'];
+/**
+ * user:read:chat — читать чат (EventSub), user:write:chat — отвечать на команды,
+ * user:bot — отправка с пометкой «бот». Бот, авторизованный только на чтение, должен пройти /auth/bot/twitch заново.
+ */
+const BOT_SCOPES = ['user:read:chat', 'user:write:chat', 'user:bot'];
+export const BOT_WRITE_SCOPE = 'user:write:chat';
 const STATE_TTL_SEC = 600;
 
 const TOKEN_REFRESH_INTERVAL_MS = 12 * 60 * 60 * 1000;
@@ -40,7 +50,7 @@ export class BotAuthService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     if (process.env.NODE_ENV === 'test') return;
-    
+
     this.refreshTimer = setInterval(() => {
       void this.refreshTokenNow();
     }, TOKEN_REFRESH_INTERVAL_MS);
@@ -123,7 +133,9 @@ export class BotAuthService implements OnModuleInit, OnModuleDestroy {
       }),
     });
     if (!tokenRes.ok) {
-      throw new BadRequestException(`Token exchange failed: ${tokenRes.status} ${await tokenRes.text()}`);
+      throw new BadRequestException(
+        `Token exchange failed: ${tokenRes.status} ${await tokenRes.text()}`,
+      );
     }
     const token = (await tokenRes.json()) as TwitchTokenResponse;
 
@@ -158,11 +170,19 @@ export class BotAuthService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.botCredential.findFirst();
   }
 
+  /** Может ли бот писать в чат: в токене есть user:write:chat (старые токены — только чтение). */
+  static canWrite(cred: { scopes: string | null } | null): boolean {
+    return !!cred?.scopes?.split(' ').includes(BOT_WRITE_SCOPE);
+  }
+
   /**
    * RefreshingAuthProvider с зарегистрированным бот-пользователем.
    * onRefresh сохраняет обновлённый токен обратно в БД. Возвращает null, если бот не авторизован.
    */
-  async buildAuthProvider(): Promise<{ authProvider: RefreshingAuthProvider; userId: string } | null> {
+  async buildAuthProvider(): Promise<{
+    authProvider: RefreshingAuthProvider;
+    userId: string;
+  } | null> {
     if (!this.isConfigured()) return null;
     const cred = await this.getCredential();
     if (!cred) return null;
@@ -174,7 +194,9 @@ export class BotAuthService implements OnModuleInit, OnModuleDestroy {
 
     authProvider.onRefresh((userId, newToken) => {
       void this.persistRefreshedToken(userId, newToken).catch((err: unknown) =>
-        this.logger.warn(`bot token persist failed: ${err instanceof Error ? err.message : String(err)}`),
+        this.logger.warn(
+          `bot token persist failed: ${err instanceof Error ? err.message : String(err)}`,
+        ),
       );
     });
 

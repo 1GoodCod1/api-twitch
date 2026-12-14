@@ -54,16 +54,19 @@ export class BotAuthController {
     @Res() res: Response,
   ): Promise<void> {
     if (error) {
-      res.status(400).type('html').send(this.page(`Авторизация отклонена: ${error}`, false));
+      res
+        .status(400)
+        .type('html')
+        .send(this.page(`Авторизация отклонена: ${error}`, false));
       return;
     }
     try {
       const { login } = await this.botAuth.handleCallback(code ?? '', state ?? '');
       // Поднимаем EventSub-listener сразу, без рестарта приложения.
       await this.botChat.reload().catch(() => undefined);
-      res.type('html').send(
-        this.page(`Бот-читатель привязан: <b>${login}</b>. Можно закрыть вкладку.`, true),
-      );
+      res
+        .type('html')
+        .send(this.page(`Бот-читатель привязан: <b>${login}</b>. Можно закрыть вкладку.`, true));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Ошибка авторизации';
       res.status(400).type('html').send(this.page(msg, false));
@@ -72,7 +75,7 @@ export class BotAuthController {
 
   private page(message: string, ok: boolean): string {
     const color = ok ? '#34d399' : '#f87171';
-    return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VibeLoot Bot</title></head>
+    return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>1MP Studio Bot</title></head>
 <body style="margin:0;background:#0a0b10;color:#e4e4e7;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh">
 <div style="text-align:center;padding:2rem;border:1px solid rgba(255,255,255,.08);border-radius:16px;background:#16171d;max-width:420px">
 <div style="font-size:2.5rem;margin-bottom:1rem">${ok ? '✓' : '✕'}</div>
